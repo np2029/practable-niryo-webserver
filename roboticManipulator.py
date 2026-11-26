@@ -6,6 +6,7 @@
 # needed for infs
 import math
 import numpy as np
+import json
 
 
 np.set_printoptions(precision=8)
@@ -547,7 +548,14 @@ class Collider:
             raise NotImplementedError("This is an abstract class. Instantiate a subclass instead")
         else:
             raise NotImplementedError(f"function 'mark_as_changed' not implemented for Collider sublcass {type(self)}")
-        
+
+    def to_json(self):
+        if type(self) == Collider:
+            raise NotImplementedError("This is an abstract class. Instantiate a subclass instead")
+        else:
+            raise NotImplementedError(f"function 'to_json' not implemented for Collider sublcass {type(self)}")
+
+    # these ones are NOT abstract and shouldn't get overwritten
     def set_parent_link(self, parent):
         # remove self from current parent's children array
         if self.parentLink is not None:
@@ -558,6 +566,68 @@ class Collider:
 
         # THEN put in new parent's children array
         parent.colliders.append(self)
+        
+    @staticmethod
+    def from_json(input, colliderArray=None):
+        # note that this method intentionally does no input validation
+        # if bad data is supplied, whatever you are doing should just fail anyway
+
+        inputJson = json.loads(input)
+        if inputJson["class"] == "SphereCollider":
+            c = SphereCollider(
+                # json doesn't have tuples so we convert from list
+                tuple(inputJson["origin"]),
+                inputJson["radius"],
+                # for now set parent to none, then check later and run setparent
+                None,
+                inputJson["name"]
+            )
+
+        elif inputJson["class"] == "AlignedCuboidCollider":
+            c = AlignedCuboidCollider(
+                # json doesn't have tuples so we convert from list
+                tuple(inputJson["origin"]),
+                inputJson["x"],
+                inputJson["y"],
+                inputJson["z"],
+                # for now set parent to none, then check later and run setparent
+                None,
+                inputJson["name"] 
+            )
+
+        elif inputJson["class"] == "CuboidCollider":
+            c = CuboidCollider(
+                # json doesn't have tuples so we convert from list
+                tuple(inputJson["origin"]),
+                inputJson["x"],
+                inputJson["y"],
+                inputJson["z"],
+                inputJson["xAngle"],
+                inputJson["yAngle"],
+                inputJson["zAngle"],
+                # for now set parent to none, then check later and run setparent
+                None,
+                inputJson["name"] 
+            )
+
+        else:
+            raise ValueError(f"supplied input has no class attribute: {inputJson}")
+
+        # now check for parent inside colliderArray
+        if inputJson["parentLink"] != "":
+            parentFound = False
+            for i in colliderArray:
+                if i.name == inputJson["parentLink"]:
+                    c.set_parent_link(i)
+                    parentFound = True
+                    break
+            
+            # raise a warning if parent not found but should be
+            if not parentFound:
+                print(f"WARNING: parentLink {inputJson["parentLink"]} not found in colliderArray {colliderArray}")
+
+        # actually return c
+        return c
 
     @staticmethod
     def check_collisions(c1,c2):
@@ -781,6 +851,27 @@ class SphereCollider(Collider):
         if self.parentLink is not None:
             self.set_parent_link(parentLink)
 
+    def to_json(self):
+        out = "{"
+
+        # class
+        out += '"class":"SphereCollider",'
+
+        # arguments
+        out += f'"origin":{list(self.origin)},' # converted to array to preserve actual JSON. Will be converted back to tuple on from_json
+        out += f'"radius":{self.radius},'
+        out += f'"name":"{self.name}",'
+
+        # potential 'None's
+        if self.parentLink is None:
+            out += f'"parentLink":""'
+        else:
+            out += f'"parentLink":"{self.parentLink}"'
+
+        out += "}"
+        return out
+
+
     def mark_as_changed(self):
         self.FLAG_local_matrix_updated = False
         self.FLAG_combined_matrix_updated = False
@@ -877,6 +968,28 @@ class AlignedCuboidCollider(Collider):
             [0.0, 1.0, 0.0],
             [0.0, 0.0, 1.0]
         ])
+
+    def to_json(self):
+        out = "{"
+
+        # class
+        out += '"class":"AlignedCuboidCollider",'
+
+        # arguments
+        out += f'"origin":{list(self.origin)},' # converted to array to preserve actual JSON. Will be converted back to tuple on from_json
+        out += f'"x":{self.x},'
+        out += f'"y":{self.y},'
+        out += f'"z":{self.z},'
+        out += f'"name":"{self.name}",'
+
+        # potential 'None's
+        if self.parentLink is None:
+            out += f'"parentLink":""'
+        else:
+            out += f'"parentLink":"{self.parentLink}"'
+
+        out += "}"
+        return out
 
     def mark_as_changed(self):
         self.FLAG_local_matrix_updated = False
@@ -999,6 +1112,31 @@ class CuboidCollider(Collider):
             self.baseVerts[0][1] * self.baseVerts[0][1] + 
             self.baseVerts[0][2] * self.baseVerts[0][2]
         )
+
+    def to_json(self):
+        out = "{"
+
+        # class
+        out += '"class":"CuboidCollider",'
+
+        # arguments
+        out += f'"origin":{list(self.origin)},' # converted to array to preserve actual JSON. Will be converted back to tuple on from_json
+        out += f'"x":{self.x},'
+        out += f'"y":{self.y},'
+        out += f'"z":{self.z},'
+        out += f'"xAngle":{self.xAngle},'
+        out += f'"yAngle":{self.yAngle},'
+        out += f'"zAngle":{self.zAngle},'
+        out += f'"name":"{self.name}",'
+
+        # potential 'None's
+        if self.parentLink is None:
+            out += f'"parentLink":""'
+        else:
+            out += f'"parentLink":"{self.parentLink}"'
+
+        out += "}"
+        return out
 
     def mark_as_changed(self):
         self.FLAG_local_matrix_updated = False
