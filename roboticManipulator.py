@@ -851,6 +851,16 @@ class SphereCollider(Collider):
         if self.parentLink is not None:
             self.set_parent_link(parentLink)
 
+    def __str__(self):
+        return (
+            f"SphereCollider named '{self.name}'\n"
+            f"Origin: {self.origin}\n"
+            f"Radius: {self.radius}\n"
+            f"Parent: "
+            f"{None if self.parentLink is None else self.parentLink.name}\n"
+            f"Current Position: {self.get_position()[0]}, {self.get_position()[1]}, {self.get_position()[2]}"
+        )
+
     def to_json(self):
         out = "{"
 
@@ -968,6 +978,16 @@ class AlignedCuboidCollider(Collider):
             [0.0, 1.0, 0.0],
             [0.0, 0.0, 1.0]
         ])
+
+    def __str__(self):
+        return (
+            f"AlignedCuboidCollider named '{self.name}'\n"
+            f"Origin: {self.origin}\n"
+            f"Sizes: {self.x}, {self.y}, {self.z}\n"
+            f"Parent: "
+            f"{None if self.parentLink is None else self.parentLink.name}\n"
+            f"Current Position: {self.get_position()[0]}, {self.get_position()[1]}, {self.get_position()[2]}"
+        )
 
     def to_json(self):
         out = "{"
@@ -1111,6 +1131,18 @@ class CuboidCollider(Collider):
             self.baseVerts[0][0] * self.baseVerts[0][0] +
             self.baseVerts[0][1] * self.baseVerts[0][1] + 
             self.baseVerts[0][2] * self.baseVerts[0][2]
+        )
+
+    def __str__(self):
+        return (
+            f"CuboidCollider named '{self.name}'\n"
+            f"Origin: {self.origin}\n"
+            f"Sizes: {self.x}, {self.y}, {self.z}\n"
+            f"Angles: {self.xAngle}, {self.yAngle}, {self.zAngle}\n"
+            f"Parent: "
+            f"{None if self.parentLink is None else self.parentLink.name}\n"
+            f"Current Position: {self.get_position()[0]}, {self.get_position()[1]}, {self.get_position()[2]}\n"
+            f"Current Rotation:\n{self.get_combined_matrix()[:3][:3]}"
         )
 
     def to_json(self):
