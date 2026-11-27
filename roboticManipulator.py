@@ -833,6 +833,103 @@ class Collider:
             # should never trigger, add it just in case
             raise TypeError(f"Objects {c1} and {c2} reached collision check else case. This should never happen! Please fix")
 
+    @staticmethod
+    # imports from filename appending to outputArray
+    # done like this to allow parenting to work properly
+    def import_colliders(filename, outputArray):
+        try:
+            # NOTE: i'm using 'open' and 'read' because someone might generate
+            # a collider file programatically and without whitespace.
+            # i'm doing linear operations on it so it has to be relatively short
+            f = open(filename, "r")
+            braceCounter = 0
+            currentJsonString = ""
+
+            remainder = ""
+
+            while True:
+                # read text and find the first of both brackets
+                # NOTE: we don't need to strip whitespace from s, json.loads does it for us
+                if remainder == "":
+                    s = f.read(64)
+
+                    # break if EOF
+                    if s == "":
+                        break
+                else:
+                    s = remainder
+                    remainder = ""
+
+                # print(f"s: {s}\nBC:{braceCounter}\ncurrent:{currentJsonString}\n") # TESTING
+
+                l = s.find("{")
+                r = s.find("}")
+
+                # if not in string, set to infinity for comparisons
+                if l == -1:
+                    l = float("inf")
+                if r == -1:
+                    r = float("inf")
+
+                if l < r:
+                    # new left bracket, contains a json object or start of a new one
+                    if braceCounter == 0:
+                        # start of a new json object. look again from this brace
+                        currentJsonString = "{"
+                        remainder = s[l+1:]
+                        braceCounter += 1
+                        continue
+
+                    else:
+                        # nested json object
+                        braceCounter += 1
+                        remainder = s[l+1:]
+                        currentJsonString += s[:l+1]
+                        continue
+
+                if r < l:
+                    # object ended
+                    braceCounter -= 1
+
+                    if braceCounter == 0:
+                        # object concluded
+                        currentJsonString += s[:r+1]
+                        # print(f"CONVERTING JSON STRING: {currentJsonString}") # TESTING
+                        outputArray.append(Collider.from_json(currentJsonString, outputArray))
+                        currentJsonString = ""
+
+                    # continue with remainder
+                    remainder = s[r+1:]
+                    continue
+
+
+                if l == r:
+                    # neither are in the string, both are inf
+                    # just put the whole thing into the current jsom string
+                    currentJsonString += s
+                    continue
+
+            # done with file now, don't forget!
+            f.close()
+
+            # check final currentJsonString then add to outputArray
+            if braceCounter != 0:
+                print(f"ERROR - {braceCounter} unclosed braces in import_colliders. current string: {currentJsonString}")
+
+            elif currentJsonString != "":
+                # print(f"CONVERTING JSON STRING: {currentJsonString}") # TESTING
+                outputArray.append(Collider.from_json(currentJsonString, outputArray))
+
+
+        except OSError as e:
+            print(f"ERROR - OSError in import_colliders: {e}")
+
+        except FileNotFoundError as e:
+            print(f"ERROR - file {filename} not found: {e}")
+
+        except Exception as e:
+            print(f"ERROR - exception {e} encountered in import_colliders")
+
 
 class SphereCollider(Collider):
 
