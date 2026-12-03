@@ -219,7 +219,7 @@ class RoboticManipulator:
                     case None:
                         pass
                     case _:
-                        raise TypeError(f"ERROR: INVALID AXIS {self.axis}")# TODO: link to logging
+                        raise TypeError(f"ERROR: INVALID AXIS {self.axis}")
                     
                 self.localMatrix = m
                 self.FLAG_local_matrix_updated = True
@@ -568,7 +568,7 @@ class Collider:
         parent.colliders.append(self)
         
     @staticmethod
-    def from_json(input, colliderArray=None):
+    def from_json(input, linkArray=None):
         # note that this method intentionally does no input validation
         # if bad data is supplied, whatever you are doing should just fail anyway
 
@@ -616,7 +616,7 @@ class Collider:
         # now check for parent inside colliderArray
         if inputJson["parentLink"] != "":
             parentFound = False
-            for i in colliderArray:
+            for i in linkArray:
                 if i.name == inputJson["parentLink"]:
                     c.set_parent_link(i)
                     parentFound = True
@@ -624,7 +624,7 @@ class Collider:
             
             # raise a warning if parent not found but should be
             if not parentFound:
-                print(f"WARNING: parentLink {inputJson["parentLink"]} not found in colliderArray {colliderArray}")
+                print(f"WARNING: parentLink {inputJson["parentLink"]} not found in colliderArray {linkArray}")
 
         # actually return c
         return c
@@ -834,9 +834,12 @@ class Collider:
             raise TypeError(f"Objects {c1} and {c2} reached collision check else case. This should never happen! Please fix")
 
     @staticmethod
-    # imports from filename appending to outputArray
+    # imports from filename, returns array of imported colliders
+    # fetches potential parent links from linkArray
     # done like this to allow parenting to work properly
-    def import_colliders(filename, outputArray):
+    def import_colliders(filename, linkArray=None):
+        # declare empty output array
+        colliders = []
         try:
             # NOTE: i'm using 'open' and 'read' because someone might generate
             # a collider file programatically and without whitespace.
@@ -895,7 +898,7 @@ class Collider:
                         # object concluded
                         currentJsonString += s[:r+1]
                         # print(f"CONVERTING JSON STRING: {currentJsonString}") # TESTING
-                        outputArray.append(Collider.from_json(currentJsonString, outputArray))
+                        colliders.append(Collider.from_json(currentJsonString, linkArray))
                         currentJsonString = ""
 
                     # continue with remainder
@@ -912,13 +915,16 @@ class Collider:
             # done with file now, don't forget!
             f.close()
 
-            # check final currentJsonString then add to outputArray
+            # check final currentJsonString then add to colliders
             if braceCounter != 0:
                 print(f"ERROR - {braceCounter} unclosed braces in import_colliders. current string: {currentJsonString}")
 
             elif currentJsonString != "":
                 # print(f"CONVERTING JSON STRING: {currentJsonString}") # TESTING
-                outputArray.append(Collider.from_json(currentJsonString, outputArray))
+                colliders.append(Collider.from_json(currentJsonString, linkArray))
+
+            # and finally return the colliders
+            return colliders
 
 
         except OSError as e:

@@ -22,10 +22,9 @@ import threading
 
 import websockets
 from websockets.sync.client import connect
-from scipy.spatial.transform import Rotation as R
 
 
-# import the custom robotic manipulator class used for collision detection
+# import the custom robotic manipulator class used for collision detection/avoidance
 from roboticManipulator import RoboticManipulator
 from roboticManipulator import Collider
 from roboticManipulator import AlignedCuboidCollider
@@ -69,7 +68,6 @@ TCP_LIMIT_LOWER_Y = -0.490
 
 # NOTE: the bottom collider of the arm sits at z = 0.0043
 # If the lower limit is set higher than this, it will always fail if that collider exists
-# as the base colliders are static, you can safely remove them during real use
 TCP_LIMIT_UPPER_Z = 0.490
 TCP_LIMIT_LOWER_Z = 0.0005 # 0 is barely safe on a flat table. Recomend >= 0.0005
 
@@ -168,6 +166,9 @@ practableErrorEvent = threading.Event()
 
 # log file things
 # Enum class to make sure logged events are consistant
+# NOTE: these values are temporary. 
+# They can be safely changed to make log files more descriptive if desired
+# or kept to make parsing them easier
 class LogEvents(Enum):
     # Threads
     THREAD_STARTED = "THREAD_STARTED"
@@ -192,6 +193,7 @@ class LogEvents(Enum):
     ARM_COMMAND_STARTED = "ARM_COMMAND_STARTED"
     ARM_COMMAND_COMPLETED = "ARM_COMMAND_COMPLETED"
     ARM_COMMAND_MUTABLE_UPDATE = "ARM_COMMAND_MUTABLE_UPDATE"
+    ARM_COMMAND_ABORTED = "ARM_COMMAND_ABORTED"
 
     ARM_IDLE = "ARM_IDLE"
 
@@ -497,20 +499,10 @@ RM = RoboticManipulator([
 # ===========================
 # | ENVIRONMENTAL COLLIDERS |
 # ===========================
-# TODO: get this from a config/setup file
-ENVIRONMENTAL_COLLIDERS = [
-# testing colliders:
-# one placed slightly forward of the default home pose.
-# test by moving forward 0.2 
-# test with the following command:
-# {"command":"mutable_move_tcp", "x":"0.4", "y":"0.0", "z":"0.15", "roll":"0.0", "pitch":"0.0", "yaw":"0.0"}
-AlignedCuboidCollider(
-    (0.4, 0, 0.15),
-    0.1, 0.1, 0.1,
-    name="Testing Collider - Forward",
-)
-]
+ENVIRONMENTAL_COLLIDERS = []
 
+# import the colliders from an external file
+Collider.import_colliders("environmentalColliders.txt", ENVIRONMENTAL_COLLIDERS)
 
 
 # ====================
@@ -521,7 +513,6 @@ AlignedCuboidCollider(
 # returns whether the given pose is a valid (and SAFE) position.
 # get this function right, or be ready to pay 4 grand when someone breaks the arm
 # accepts JointPosition or PoseObject objects
-# FIXME: this needs to check for custom areas
 def verifyPosition(position):
     # check type of position. Need joint angles, so we need a JointsPosition
     # make a new object to not mutate the supplied one
@@ -541,8 +532,7 @@ def verifyPosition(position):
     # 1: the hard TCP bounds limits
     # 2: the environmental colliders
 
-    # to do both, we need the verts of every joint on the arm
-    vertList = RM.get_verts()
+    # to do both, we need the colliders of every part of the arm
     armColliders = RM.get_colliders()
 
     # check TCP bounds first because its quicker
@@ -793,10 +783,6 @@ def practableThreadFunction():
                         )
                         )
                     )
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "move_jp":
                     COMMAND_QUEUE.put(
@@ -811,10 +797,6 @@ def practableThreadFunction():
                             )
                             )
                     )
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "update_jog_jp":
                     COMMAND_QUEUE.put(
@@ -829,59 +811,28 @@ def practableThreadFunction():
                             )
                             )
                     )
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "gripper_open":
                     COMMAND_QUEUE.put(("gripper_open",None))
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "gripper_close":
                     COMMAND_QUEUE.put(("gripper_close",None))
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "gripper_toggle":
                     COMMAND_QUEUE.put(("gripper_toggle",None))
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "gripper_control":
                     COMMAND_QUEUE.put(("gripper_control", typeCorrectArgs))
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "signal":
                     # dont do anything with the command queue, just print to console and log
                     print(f"{CS_P}Signal Recieved: {typeCorrectArgs["text"]}")
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "calibrate":
                     COMMAND_QUEUE.put(("calibrate",None))
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "go_home":
                     COMMAND_QUEUE.put(("go_home",None))
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "mutable_move_tcp":
                     COMMAND_QUEUE.put(
@@ -896,10 +847,7 @@ def practableThreadFunction():
                         )
                         )
                     )
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
+                    
 
                 case "mutable_move_jp":
                     COMMAND_QUEUE.put(
@@ -914,16 +862,9 @@ def practableThreadFunction():
                             )
                             )
                     )
-                    # practable_ws.send(f'{{"this is": "an acknoledgement"}}')  #FIXME: send an acknoledgement of reciept
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 case "idle":
                     COMMAND_QUEUE.put(("idle", None))
-                    sendPractableMessage(CS_P, {
-                        "ACK":messageJSON["command"]
-                    })
 
                 # this should never trigger, should be filtered out by above. check anyway
                 case _:
@@ -938,6 +879,11 @@ def practableThreadFunction():
                     # addToLogQueue(CS_P, f"congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
                     logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
                     continue
+
+            # case hit success, send an acknoledgement of reciept
+            sendPractableMessage(CS_P, {
+                "ACK":messageJSON["command"]
+            })
 
         # technically we only need to catch ConnectionClosed, but better be safe
         except (websockets.ConnectionClosedOK, websockets.ConnectionClosedError ,websockets.ConnectionClosed) as e:
@@ -1016,6 +962,9 @@ def armThreadFunction():
     commandStarted = threading.Event()
     commandExecuted = threading.Event()
 
+    # special case if something goes wrong in the main arm thread and we need to kill the watcher
+    commandAborted = threading.Event()
+
     # we need a thread to see if any of the arm function calls hang
     def armWatcherFunction():
         while True:
@@ -1026,6 +975,13 @@ def armThreadFunction():
                 COMMAND_QUEUE.put(("idle",None))
                 commandStarted.wait()
             commandStarted.clear()
+
+            # check for abort
+            if commandAborted.is_set():
+                # stop now. it will never be completed
+                logEvent(CS_A, LogEvents.ARM_COMMAND_ABORTED, {command}, f"Aborted command: {command}")
+                continue
+
             commandStartTime = time.time()
 
             # make a local copy of the command to remove race condition
@@ -1095,6 +1051,7 @@ def armThreadFunction():
 
             # get the command for this itteration
             # first, check if its still set due to an exception interrupting it
+            # TODO add timeout that checks for thread kill event
             if command is None:
                 # next, check if there is a buffered command
                 if bufferedCommand is None:
