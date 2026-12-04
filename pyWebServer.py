@@ -7,7 +7,6 @@
 
 # imports
 import json
-import datetime
 import queue
 import time
 import math
@@ -40,6 +39,7 @@ PROGRAM_START_TIME = time.gmtime()
 # ROBOT_IP = "10.10.10.10"      # wifi hotspot
 ROBOT_IP = "169.254.200.200"    # ethernet cable
 
+# NOTE: currently unused. should re-implement later
 # number of attempts to connect to the arm
 # NO_CONNECTION_ATTEMPTS_ARM = 3
 
@@ -502,6 +502,7 @@ RM = RoboticManipulator([
 ENVIRONMENTAL_COLLIDERS = []
 
 # import the colliders from an external file
+# TODO: check the file exists first
 Collider.import_colliders("environmentalColliders.txt", ENVIRONMENTAL_COLLIDERS)
 
 
@@ -659,7 +660,6 @@ def logEvent(thread, event, eventData, information):
 # | INITIALISATION |
 # ==================
 
-# TODO: check and open log file
 # TODO: check and read config file
 
 robot = None
@@ -704,42 +704,33 @@ def practableThreadFunction():
                 messageJSON = json.loads(incoming)
             except json.decoder.JSONDecodeError:
                 # command was bad json. send a reply stating as such
-                # practable_ws.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: BAD JSON - FAILED TO DECODE"}')
                 sendPractableMessage(CS_P, {
                     "replyComm":"NOT_SET",
                     "result":"fail",
                     "displayText":"Error: Invalid command.",
                     "message":"ERROR: BAD JSON - FAILED TO DECODE"
                 })
-                # print(f"{CS_P}RECEIVED BAD COMMAND: {messageJSON}")
-                # addToLogQueue(CS_P, f"RECEIVED BAD COMMAND: {messageJSON}")
                 logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"RECEIVED BAD COMMAND: {messageJSON}")
                 continue
 
             # json is correct, check if command variable exists
             if "command" not in messageJSON:
-                # practable_ws.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: COMMAND ATTRIBUTE NOT SET FOR RECIEVED COMMAND"}')
                 sendPractableMessage(CS_P, {
                     "replyComm":"NOT_SET",
                     "result":"fail",
                     "displayText":"Error: Invalid command.",
                     "message":"ERROR: COMMAND ATTRIBUTE NOT SET FOR RECIEVED COMMAND"})
-                # print(f"{CS_P}ERROR: COMMAND NOT SET IN INCOMING JSON: {messageJSON}")
-                # addToLogQueue(CS_P, f"ERROR: COMMAND NOT SET IN INCOMING JSON: {messageJSON}")
                 logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"ERROR: COMMAND NOT SET IN INCOMING JSON: {messageJSON}")
                 continue
 
             # command exists, check if its a real command
             if messageJSON["command"] not in VALID_COMMANDS:
                 # command not present. reply with error
-                # practable_ws.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"}')
                 sendPractableMessage(CS_P, {
                     "replyComm":"NOT_SET",
                     "result":"fail",
                     "displayText":"Error: Invalid command.",
                     "message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"})
-                # print(f"{CS_P}ERROR: COMMAND NOT RECOGNISED: {messageJSON}")
-                # addToLogQueue(CS_P, f"ERROR: COMMAND NOT RECOGNISED: {messageJSON}")
                 logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"ERROR: COMMAND NOT RECOGNISED: {messageJSON}")
                 continue
 
@@ -751,14 +742,11 @@ def practableThreadFunction():
                         typeCorrectArgs[i] = VALID_COMMANDS[messageJSON["command"]][i](messageJSON[i])
                     except:
                         # type mismatch, invalid command
-                        # practable_ws.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: ARGUMENT TYPE MISMATCH: "'+str(messageJSON[i])+' IS NOT TYPE '+str(VALID_COMMANDS[messageJSON["command"]][i])+'}')
                         sendPractableMessage(CS_P, {
                             "replyComm":"NOT_SET",
                             "result":"fail",
                             "displayText":"Error: Invalid command.",
                             "message":f"ERROR: ARGUMENT TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}"})
-                        # print(f"{CS_P}ERROR: COMMAND TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}")
-                        # addToLogQueue(CS_P, f"{CS_P}ERROR: COMMAND TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}")
                         logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, {messageJSON[i]}, f"ERROR: COMMAND TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}")
                         break
 
@@ -868,15 +856,12 @@ def practableThreadFunction():
 
                 # this should never trigger, should be filtered out by above. check anyway
                 case _:
-                    # practable_ws.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"}')
                     sendPractableMessage(CS_P, {
                         "replyComm":"NOT_SET",
                         "result":"fail",
                         "displayText":"Error: Invalid command.",
                         "message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"
                     })
-                    # print(f"{CS_P}congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
-                    # addToLogQueue(CS_P, f"congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
                     logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
                     continue
 
@@ -889,11 +874,9 @@ def practableThreadFunction():
         except (websockets.ConnectionClosedOK, websockets.ConnectionClosedError ,websockets.ConnectionClosed) as e:
             # check for first time connection
             if practable_ws is None:
-                # addToLogQueue(CS_P, f"practable websocket is None, making first connection...")
                 logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, "", f"practable websocket is None, making first connection")
             else:
                 # log a bunch of stuff. its about to get set to None anyway
-                # addToLogQueue(CS_P, f"Practable thread raised {e}. attempting to reconnect...")
                 logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, e, f"Practable thread raised {e}. attempting to reconnect")
 
             # reconnect with the websocket
@@ -909,7 +892,6 @@ def practableThreadFunction():
 
                 # there are too many exception types to handle individually, just do them all
                 except Exception as e:
-                    # addToLogQueue(CS_P, f"Practable connection attempt raised {e}. retrying...")
                     logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, e, f"Practable thread raised {e}. attempting to reconnect")
 
                 # above only breaks the loop, need to check again
@@ -920,8 +902,6 @@ def practableThreadFunction():
                 logEvent(CS_P, LogEvents.PRACTABLE_CONNECTION_SUCCESS, "", f"Practable thread successfuly connected to websocket {practable_ws}")
 
     # code here runs if the thread is killed
-    # print(f"{CS_P}PRACTABLE THREAD KILLED")
-    # addToLogQueue(CS_P, f"PRACTABLE THREAD KILLED")
     logEvent(CS_P, LogEvents.THREAD_DIED, CS_P, f"PRACTABLE THREAD DIED")
 
 # move this later
@@ -962,7 +942,7 @@ def armThreadFunction():
     commandStarted = threading.Event()
     commandExecuted = threading.Event()
 
-    # special case if something goes wrong in the main arm thread and we need to kill the watcher
+    # special case if something goes wrong in the main arm thread and we need to stop the current command
     commandAborted = threading.Event()
 
     # we need a thread to see if any of the arm function calls hang
@@ -980,6 +960,7 @@ def armThreadFunction():
             if commandAborted.is_set():
                 # stop now. it will never be completed
                 logEvent(CS_A, LogEvents.ARM_COMMAND_ABORTED, {command}, f"Aborted command: {command}")
+                commandAborted.clear()
                 continue
 
             commandStartTime = time.time()
@@ -996,7 +977,6 @@ def armThreadFunction():
             # check if command times out
             if not commandExecuted.wait(timeout=t):
                 # things to be done ONCE per timed out command
-                # addToLogQueue(CS_A, f"ERROR: Command {command} hanging! Network connection is unstable")
                 logEvent(CS_A, LogEvents.ARM_COMMAND_TIMEOUT, localCommand, f"ERROR: Command {localCommand} hanging! Network connection likely dead!")
                 sendPractableMessage(CS_A, {
                     "status":"hanging"#FIXME: make better once UI is more final
@@ -1005,12 +985,10 @@ def armThreadFunction():
                 while not commandExecuted.wait(timeout=30):
                     # things to be done every so often while current command is hanging
                     t = time.time()-commandStartTime
-                    # addToLogQueue(CS_A, f"Command {command} has been hanging for {t} seconds")
                     logEvent(CS_A, LogEvents.ARM_COMMAND_TIMEOUT_UPDATE, t, f"Command {localCommand} has been hanging for {t} seconds")
             
             commandExecuted.clear()
             t = time.time()-commandStartTime
-            # addToLogQueue(CS_A, f"Command {command} completed in {t} seconds")
             logEvent(CS_A, LogEvents.ARM_COMMAND_COMPLETED, f"command: {localCommand}, time: {t}", f"Command {localCommand} completed in {t} seconds")
 
             # special case for idle commands. we wait here until next command
@@ -1063,8 +1041,6 @@ def armThreadFunction():
 
             # we now have the command, lets execute it
             (com, args) = command
-            # print(f"{CS_A}executing command: {command}")
-            # addToLogQueue(CS_A, f"begining execution of command: {command}")
             logEvent(CS_A, LogEvents.ARM_COMMAND_STARTED, command, f"begining execution of command: {command}")
             sendPractableMessage(CS_A, {
                 "executing":com,
@@ -1074,7 +1050,6 @@ def armThreadFunction():
             # for watcher thread
             commandStarted.set()
 
-            # practable_ws.send(f'{{""}}')  # send to signify a command has started execution
             match com:
                 case "move_tcp":
                     safeMove(args)
@@ -1167,7 +1142,6 @@ def armThreadFunction():
                         update = COMMAND_QUEUE.get()
                         if update[0] == "mutable_move_tcp":
                             target = update[1]
-                            # addToLogQueue(CS_A, f"Updated mutable_move_tcp target to {target}")
                             logEvent(CS_A, LogEvents.ARM_COMMAND_MUTABLE_UPDATE, target, f"Updated mutable_move_tcp target to {target}")
                         else:
                             bufferedCommand = update
@@ -1181,7 +1155,6 @@ def armThreadFunction():
                         update = COMMAND_QUEUE.get()
                         if update[0] == "mutable_move_jp":
                             target = update[1]
-                            # addToLogQueue(CS_A, f"Updated mutable_move_jp target to {target}")
                             logEvent(CS_A, LogEvents.ARM_COMMAND_MUTABLE_UPDATE, target, f"Updated mutable_move_jp target to {target}")
                         else:
                             bufferedCommand = update
@@ -1197,7 +1170,6 @@ def armThreadFunction():
                     robot.move(robot.get_home_pose())
 
             # log successful execution
-            # addToLogQueue(CS_A, "Command executed successfully")
             sendPractableMessage(CS_A, {
                 "executing":com,
                 "state":"complete"
@@ -1238,7 +1210,6 @@ def armThreadFunction():
         # RAISED WHEN:
         #   bad command (move with invalid coords etc)
         except pn.api.exceptions.NiryoRobotException as e:
-            # addToLogQueue(CS_A, f"NiryoRobotException on command {command}. Command skipped")
             logEvent(CS_A, LogEvents.EXCEPTION_ARM, f"{e}-{command}", f"NiryoRobotException on command {command}. Command skipped")
 
             # in this case, nothing is wrong connection wise
@@ -1255,7 +1226,6 @@ def armThreadFunction():
         #   the robot is turned off
         #   QUEUED connection disconnected, sometimes (see above)
         except pn.api.exceptions.ClientNotConnectedException as e:
-            # addToLogQueue(CS_A, f"ClientNotConnectedException encountered on command {command}. Attempting to reconnect...")
             logEvent(CS_A, LogEvents.EXCEPTION_ARM, f"{e}-{command}", f"ClientNotConnectedException encountered on command {command}. Attempting to reconnect...")
             # in this case, we need to attempt to re-connect to the arm
             # every time you try to connect to the arm, there is a chance the process will hang
@@ -1274,8 +1244,6 @@ def armThreadFunction():
                 while not connectionAttemptEnded.wait(timeout=30):
                     # we are likely hanging indefinitely at this point.
                     # do logging stuff and keep waiting
-                    # print(f"{CS_A}CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
-                    # addToLogQueue(CS_A, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
                     logEvent(CS_A, LogEvents.ARM_CONNECTION_ATTEMPT_TIMEOUT, 30, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
                     # log stuff here
 
@@ -1285,15 +1253,11 @@ def armThreadFunction():
                 # the connection attempt has ended, but it could have encountered an exception
                 if exc is None:
                     # successfully connected
-                    # print(f"{CS_A}SUCCESSFULLY CONNECTED TO ARM")
-                    # addToLogQueue(CS_A, f"SUCCESSFULLY CONNECTED TO ARM")
                     logEvent(CS_A, LogEvents.ARM_CONNECTION_SUCCESS, ROBOT_IP, f"SUCCESSFULLY CONNECTED TO ARM AT {ROBOT_IP}")
                     setupRobot()
                     break
                 else:
                     # there's an exception, try again in 10 secs
-                    # print(f"{CS_A}ARM CONNECTION THREAD ENCOUNTERED EXCEPTION:\n{exc}\n RETRYING IN 10 SECS")
-                    # addToLogQueue(CS_A, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION:\n{exc}\n RETRYING IN 10 SECS")
                     logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION {exc} RETRYING IN 10 SECS")
                     time.sleep(10)
 
@@ -1306,8 +1270,6 @@ def armThreadFunction():
         #       this means the connection is permanently deadlocked. Too bad!
         #   HUNG connection disconnected, sometimes (see above)
         except pn.api.exceptions.HostNotReachableException as e:
-            # print(f"{CS_A}HostNotReachable RAISED! VERY LIKELY TO HANG! Attempting to reconnect:")
-            # addToLogQueue(CS_A, f"HostNotReachable RAISED! VERY LIKELY TO HANG! Attempting to reconnect:")
             logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"HostNotReachable RAISED! VERY LIKELY TO HANG! Attempting to reconnect:")
             
             # the rest is the same as above
@@ -1325,8 +1287,6 @@ def armThreadFunction():
                 while not connectionAttemptEnded.wait(timeout=30):
                     # we are likely hanging indefinitely at this point.
                     # do logging stuff and keep waiting
-                    # print(f"{CS_A}CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
-                    # addToLogQueue(CS_A, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
                     logEvent(CS_A, LogEvents.ARM_CONNECTION_HANGING, 30, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
                     # log stuff here
                 
@@ -1343,8 +1303,6 @@ def armThreadFunction():
                     break
                 else:
                     # there's an exception, try again in 10 secs
-                    # print(f"{CS_A}ARM CONNECTION THREAD ENCOUNTERED EXCEPTION:\n{exc}\n RETRYING IN 10 SECS")
-                    # addToLogQueue(CS_A, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION:\n{exc}\n RETRYING IN 10 SECS")
                     logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION {exc} RETRYING IN 10 SECS")
                     time.sleep(10)
 
@@ -1357,14 +1315,10 @@ def armThreadFunction():
         #   currently unknown. susptected to be internal only.
         #   added for posterity and in case it triggers
         except pn.api.exceptions.TcpCommandException as e:
-            # print(f"{CS_A}TcpCommandException {e} encountered. HOW DID THIS HAPPEN?")
-            # addToLogQueue(CS_A, f"TcpCommandException {e} encountered. HOW DID THIS HAPPEN?")
             logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"TcpCommandException encountered. HOW DID THIS HAPPEN?")
             pass
 
     # code here runs if the thread is killed
-    # print(f"{CS_A}ARM THREAD KILLED")
-    # addToLogQueue(CS_A, f"ARM THREAD KILLED")
     logEvent(CS_A, LogEvents.THREAD_DIED, CS_A, f"ARM THREAD KILLED")
 
 
@@ -1389,8 +1343,11 @@ if not os.path.exists(LOG_DIRECTORY):
 logFileName = os.path.join(LOG_DIRECTORY, f"LOG-{time.strftime("%Y-%d-%m-%H-%M-%S",PROGRAM_START_TIME)}.log")
 with open(logFileName, "at") as logFile:
     logFile.write("# ========== Practable - Niryo Control Server ==========\n")
-    logFile.write("!HEADER:\n")
+    logFile.write("!HEADER\n")
     logFile.write(f"startTime: {time.strftime("%Y-%d-%mT%H:%M:%SZ",PROGRAM_START_TIME)}\n")
+
+    # header over, start body
+    logFile.write("!BODY\n")
 
 
 # need to do SOMETHING with the main thread, otherwise we just instantly close
@@ -1399,24 +1356,16 @@ while True:
     # main maintainance loop
     # check health of other threads
     if not practableThread.is_alive():
-        # print(f"{CS_M}PRACTABLE THREAD DEAD - RESTARTING...")
-        # addToLogQueue(CS_M, f"PRACTABLE THREAD DEAD - RESTARTING...")
         logEvent(CS_M, LogEvents.THREAD_DIED, CS_P, f"PRACTABLE THREAD DEAD - RESTARTING...")
         practableThread = threading.Thread(target=practableThreadFunction, args=[])
         practableThread.start()
-        # print(f"{CS_M}PRACTABLE THREAD RESTARTED")
-        # addToLogQueue(CS_M, f"PRACTABLE THREAD RESTARTED")
         logEvent(CS_M, LogEvents.THREAD_STARTED, CS_P, f"PRACTABLE THREAD RESTARTED")
         
 
     if not armThread.is_alive():
-        # print(f"{CS_M}ARM THREAD DEAD - RESTARTING...")
-        # addToLogQueue(CS_M, f"ARM THREAD DEAD - RESTARTED")
         logEvent(CS_M, LogEvents.THREAD_DIED, CS_A, f"ARM THREAD DEAD - RESTARTED")
         armThread = threading.Thread(target=armThreadFunction, args=[])
         armThread.start()
-        # print(f"{CS_M}ARM THREAD RESTARTED")
-        # addToLogQueue(CS_M, f"ARM THREAD RESTARTED")
         logEvent(CS_M, LogEvents.THREAD_STARTED, CS_A, f"ARM THREAD RESTARTED")
 
     # write everything in log queue to log file
