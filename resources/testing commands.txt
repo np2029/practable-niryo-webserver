@@ -1,0 +1,36 @@
+move_tcp:
+{"command":"move_tcp", "x":"0.2", "y":"0.34", "z":"0.3", "roll":"0.0", "pitch":"0.0", "yaw":"0.0"}
+
+move_jp:
+{"command":"move_jp", "j0":"0.0", "j1":"0.5", "j2":"-1.25", "j3":"0.0", "j4":"0.0", "j5":"0.0"}
+
+update_jog_jp:
+{"command":"update_jog_jp", "j0":"0.5", "j1":"0.5", "j2":"-1.25", "j3":"0.0", "j4":"0.0", "j5":"0.0"}
+{"command":"update_jog_jp", "j0":"-0.5", "j1":"0", "j2":"0", "j3":"0.0", "j4":"0.0", "j5":"0.0"}
+
+signal:
+{"command":"signal","text":"hello world"}
+
+gripper_open:
+{"command":"gripper_open"}
+
+gripper_close:
+{"command":"gripper_close"}
+
+gripper_toggle:
+{"command":"gripper_toggle"}
+
+gripper_control:
+{"command":"gripper_control", "position":"1200", "speed":"500", "max_torque":"200", "hold_torque":"40"}
+
+calibrate:
+{"command":"calibrate"}
+
+gohome:
+{"command":"gohome"}
+
+mutable_move_tcp:
+{"command":"mutable_move_tcp", "x":"0.2", "y":"0.34", "z":"0.3", "roll":"0.0", "pitch":"0.0", "yaw":"0.0"}
+
+mutable_move_jp:
+{"command":"mutable_move_jp", "j0":"0.0", "j1":"0.5", "j2":"-1.25", "j3":"0.0", "j4":"0.0", "j5":"0.0"}
