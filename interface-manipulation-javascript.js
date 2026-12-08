@@ -218,7 +218,7 @@ function submitMove() {
     // create move command
     // need to convert to radians
     com = "{"+
-    "\"command\":\"moveJoints\","
+    "\"command\":\"mutable_move_jp\","
     +"\"j0\":\"" + Math.PI/180*slider0.sliderInput.value +"\","
     +"\"j1\":\"" + Math.PI/180*slider1.sliderInput.value +"\","
     +"\"j2\":\"" + Math.PI/180*slider2.sliderInput.value +"\","
@@ -260,7 +260,7 @@ function goHome() {
     slider5.textBox.value = homePosition[5];
 
     // set form command input text to goHome command
-    inputfield.value = '{"command":"goHome"}';
+    inputfield.value = '{"command":"go_home"}';
 
     // have to dispach an input event. probably what links it in to the backend
     inputfield.dispatchEvent(new Event('input'), {bubbles: true})
@@ -271,7 +271,7 @@ function goHome() {
 
 function toggleGripper() {
     // simply send a setGripper command with state set to "toggle"
-    inputfield.value = '{"command":"setGripper", "state":"toggle"}';
+    inputfield.value = '{"command":"gripper_toggle"}';
 
     // have to dispach an input event. probably what links it in to the backend
     inputfield.dispatchEvent(new Event('input'), {bubbles: true})
@@ -335,7 +335,8 @@ function updateCommandText() {
     // read from them instead and just dont check if its a new one
     var temp = dataFeed.children[dataFeed.childElementCount-1].innerText;
     temp.replaceAll("\n","");
-    commandResult.innerText = "\nCommand Result:\n" + JSON.parse(temp).displayText;
+    if (temp != null)
+        commandResult.innerText = "\nCommand Result:\n" + JSON.parse(temp).displayText;
     
 }
 

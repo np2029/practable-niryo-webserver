@@ -1,368 +1,1394 @@
-# Python webserver (sort of)
-# written by Nathan Page 
-# for use in my university dissertation (Dissertation Title TBA)
+# Practable.io - Niryo Ned 2 Robotic Manipulator Middleware Control Server
+# Written by Nathan Page As part of a MEng Software Engineering Degree at Heriot Watt University
 
-# This program should act as a bridge between the Practable.io software and Niryo Ned 2 Arm hardware.
-# Data is transmitted to/from the arm via inter/ethernet (TBD) 
-# and sent to the Practable.io API via a localhost websocket
-
-# Note that this file internally uses niryo data structures
-# only on data in and out are standard arrays/JSON etc actually used
+# This program integrates a Niryo Ned 2 Robotic Manipulator with the the Practable.io remote lab system.
+# For more information, visit https://practable.io
+# -------------------------------------------------------------------------------------------------------
 
 # imports
-import pyniryo as pn
-from pyniryo import NiryoRobot
-
-import asyncio
-import websockets as ws
-from websockets.asyncio.client import connect as wsconnect
-
-import math
 import json
-import datetime
+import queue
+import time
+import math
+import os
+
+from time import sleep
+from enum import Enum
+
+import pyniryo as pn  # I appologise an advance for the confusion this will cause
 import numpy as np
+import threading
 
-from scipy.spatial.transform import Rotation as R
+import websockets
+from websockets.sync.client import connect
 
-# config variables
+
+# import the custom robotic manipulator class used for collision detection/avoidance
+from roboticManipulator import RoboticManipulator
+from roboticManipulator import Collider
+from roboticManipulator import AlignedCuboidCollider
+from roboticManipulator import CuboidCollider
+from roboticManipulator import SphereCollider
+
+# =============
+# | CONSTANTS |
+# =============
+PROGRAM_START_TIME = time.gmtime()
+
 # IP address for the robot
-# ROBOT_IP = "10.10.10.10"         # wifi hotspot
-ROBOT_IP = "169.254.200.200"   # ethernet cable
+# ROBOT_IP = "10.10.10.10"      # wifi hotspot
+ROBOT_IP = "169.254.200.200"    # ethernet cable
 
+# NOTE: currently unused. should re-implement later
 # number of attempts to connect to the arm
-NO_CONNECTION_ATTEMPTS = 3
+# NO_CONNECTION_ATTEMPTS_ARM = 3
+
+# number of connection attempts to the practable websocket
+# NO_CONNECTION_ATTEMPTS_PRACTABLE = 3
+
+# seconds between sets of connection attempts
+CONNECTION_ATTEMPT_COOLDOWN_PRACTABLE = 30
 
 # localhost websocket port to send and recieve data to/from Practable.io
-PRACTABLE_WEBSOCKET_ADDRESS = "ws://localhost:8888/ws/data" # TODO: this is a guess. verify.
-# PRACTABLE_WEBSOCKET_ADDRESS = "ws://localhost:9999" # TODO: this is a guess. verify.
+PRACTABLE_WEBSOCKET_ADDRESS = "ws://localhost:8888/ws/data"
 
-# TCP limits
-# TODO: verify units
+# directory to store logs
+LOG_DIRECTORY = os.path.join(
+    os.path.split(os.path.realpath(__file__))[0],
+    "logs"
+    )
+
+
+# TCP limits in meters
 TCP_LIMIT_UPPER_X = 0.490
 TCP_LIMIT_LOWER_X = -0.490
 
 TCP_LIMIT_UPPER_Y = 0.490
 TCP_LIMIT_LOWER_Y = -0.490
 
+# NOTE: the bottom collider of the arm sits at z = 0.0043
+# If the lower limit is set higher than this, it will always fail if that collider exists
 TCP_LIMIT_UPPER_Z = 0.490
-TCP_LIMIT_LOWER_Z = 0.0005      # NOTE: 0 is barely safe on the table, limiting to 0.5 for safety buffer
+TCP_LIMIT_LOWER_Z = 0.0005 # 0 is barely safe on a flat table. Recomend >= 0.0005
 
-# code begins here
+# callsigns for the different threads. Prepend these to every print
+# master thread
+CS_M = "M > "
+# practable thread
+CS_P = "P > "
+# arm thread
+CS_A = "A > "
 
-# attempt to connect to the arm
-robot = None
-for i in range(NO_CONNECTION_ATTEMPTS):
-    if robot == None:
-        try:
-            robot = NiryoRobot(ROBOT_IP)
+VALID_COMMANDS = {
+    "move_tcp":{
+        "x":float,
+        "y":float,
+        "z":float,
+        "roll":float,
+        "pitch":float,
+        "yaw":float
+    },
+    "move_jp":{
+        "j0":float,
+        "j1":float,
+        "j2":float,
+        "j3":float,
+        "j4":float,
+        "j5":float
+    },
+    "update_jog_jp":{
+        "j0":float,
+        "j1":float,
+        "j2":float,
+        "j3":float,
+        "j4":float,
+        "j5":float
+    },
+    "gripper_open":{},
+    "gripper_close":{},
+    "gripper_toggle":{},
+    "gripper_control":{
+        "position":int,
+        "speed":int,
+        "max_torque":int,
+        "hold_torque":int
+    },
+    "signal":{
+        "text":str
+    },
+    "calibrate":{},
+    "go_home":{},
+    "mutable_move_tcp":{
+        "x":float,
+        "y":float,
+        "z":float,
+        "roll":float,
+        "pitch":float,
+        "yaw":float
+    },
+    "mutable_move_jp":{
+        "j0":float,
+        "j1":float,
+        "j2":float,
+        "j3":float,
+        "j4":float,
+        "j5":float
+    },
+    # NOTE: this command is intended for internal use only.
+    # It will execute fine if it is recieved, but it should not be made available
+    "idle":{}
+}
 
-        except pn.api.exceptions.ClientNotConnectedException:
-            print(f"WARNING: failed connection attempt to {ROBOT_IP}")
+# global command queue
+COMMAND_QUEUE = queue.Queue()
 
-# check if connection successful
-if (robot != None):
-    print(f"connection to {ROBOT_IP} successful")
-else:
-    print(f"ERROR: Could not connect to {ROBOT_IP}")
-    exit(False)
+# global log file write queue
+LOG_QUEUE = queue.Queue()
 
-# from this point, assume connection to arm successful
+# to be updated when the robot is initialised and turned off
+ROBOT_SETUP_COMPLETE = False
 
-# calibrate arm
-robot.calibrate_auto()
+# Threading Events:
+# events used in thread initialisation
+armThreadInit = threading.Event()
+pthreadInit = threading.Event()
 
-# hard code home pose
-homePose = robot.forward_kinematics(pn.JointsPosition(0,0.5,-1.25,0,0,0))
-# also immediately move home
-robot.move(homePose)
+# used for testing if the arm is hanging on its connection step
+armConnectionHangTestEvent = threading.Event()
 
-# open gripper and save state
-# it should be open anyway, but just to make sure
-robot.open_gripper()
-gripperOpen = True
+# event used in the master thread loop
+masterThreadEvent = threading.Event()
 
-# need this to freeze the arm
-# if unix time is less than this, all commands will be rejected
-frozenTime = 0
+# event used to flag the practable thread isn't working
+# used when sending messages
+practableErrorEvent = threading.Event()
 
-# arm related variables
-# joints = robot.get_joints()
+
+# log file things
+# Enum class to make sure logged events are consistant
+# NOTE: these values are temporary. 
+# They can be safely changed to make log files more descriptive if desired
+# or kept to make parsing them easier
+class LogEvents(Enum):
+    # Threads
+    THREAD_STARTED = "THREAD_STARTED"
+    THREAD_DIED = "THREAD_DIED"
+
+    # Practable packets
+    PRACTABLE_CONNECTION_ATTEMPT = "PRACTABLE_CONNECTION_ATTEMPT"
+    PRACTABLE_CONNECTION_SUCCESS = "PRACTABLE_CONNECTION_SUCCESS"
+
+    PRACTABLE_PACKET_RECIEVED = "PRACTABLE_PACKET_RECIEVED"
+    PRACTABLE_PACKET_SENT = "PRACTABLE_PACKET_SENT"
+
+    PRACTABLE_ERROR_BAD_PACKET = "PRACTABLE_ERROR_BAD_PACKET"
+
+    # Arm commands
+    ARM_CONNECTION_ATTEMPT = "ARM_CONNECTION_ATTEMPT"
+    ARM_CONNECTION_ATTEMPT_TIMEOUT = "ARM_CONNECTION_ATTEMPT_TIMEOUT"
+    ARM_CONNECTION_SUCCESS = "ARM_CONNECTION_SUCCESS"
+    ARM_CONNECTION_HANGING = "ARM_CONNECTION_HANGING"
+
+    ARM_COMMAND_QUEUED = "ARM_COMMAND_QUEUED"
+    ARM_COMMAND_STARTED = "ARM_COMMAND_STARTED"
+    ARM_COMMAND_COMPLETED = "ARM_COMMAND_COMPLETED"
+    ARM_COMMAND_MUTABLE_UPDATE = "ARM_COMMAND_MUTABLE_UPDATE"
+    ARM_COMMAND_ABORTED = "ARM_COMMAND_ABORTED"
+
+    ARM_IDLE = "ARM_IDLE"
+
+    ARM_COMMAND_TIMEOUT = "ARM_COMMAND_TIMEOUT"
+    ARM_COMMAND_TIMEOUT_UPDATE = "ARM_COMMAND_TIMEOUT_UPDATE"
+
+    #  Exceptions
+    EXCEPTION_GENERAL = "EXCEPTION_GENERAL"
+    EXCEPTION_PRACTABLE = "EXCEPTION_PRACTABLE"
+    EXCEPTION_ARM = "EXCEPTION_ARM"
+
+    # movement verification
+    MOVEMENT_VERIFY_SUCCESS = "MOVEMENT_VERIFY_SUCCESS"
+    MOVEMENT_VERIFY_FAIL = "MOVEMENT_VERIFY_FAIL"
+
+
+# ===========
+# | CLASSES |
+# ===========
+
+
+
+
+# =============================
+# | COLLISION DETECTION SETUP |
+# =============================
+# need to build the joints first
+JOINT_BASE = RoboticManipulator.Joint(
+    0, 0, 0, # offsets
+    0, 0, 0, # rotation
+    None,
+    angle=0,
+    name="Base"
+)
+
+JOINT_SHOULDER = RoboticManipulator.Joint(
+    0, 0, 0.1013, # offsets
+    0, 0, 0, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_BASE, 
+    upperLimit=2.949, 
+    lowerLimit=-2.949,
+    name="Shoulder"
+)
+
+JOINT_ARM = RoboticManipulator.Joint(
+    0, 0, 0.065, # offsets
+    np.pi/2, 0, 0, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_SHOULDER, 
+    upperLimit=0.61, 
+    lowerLimit=-1.83,
+    name="Arm"
+)
+
+JOINT_ELBOW = RoboticManipulator.Joint(
+    0.012, 0.221, 0, # offsets
+    0, 0, np.pi/2, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_ARM, 
+    upperLimit=1.57, 
+    lowerLimit=-1.34,
+    name="Elbow"
+)
+
+JOINT_FOREARM = RoboticManipulator.Joint(
+    0.0325, -0.065, 0, # offsets
+    np.pi/2, 0, 0, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_ELBOW, 
+    upperLimit=2.089,
+    lowerLimit=-2.089,
+    name="Forearm"
+)
+
+JOINT_WRIST = RoboticManipulator.Joint(
+    0, 0, 0.17, # offsets
+    -np.pi/2, 0, 0, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_FOREARM, 
+    upperLimit=1.922,
+    lowerLimit=-1.919,
+    name="Wrist"
+)
+
+JOINT_HAND = RoboticManipulator.Joint(
+    0.00925, -0.0197, 0, # offsets
+    np.pi/2, 0, 0, # rotation
+    RoboticManipulator.AXIS_Z,
+    angle=0, 
+    parentJoint=JOINT_WRIST, 
+    upperLimit=2.53,
+    lowerLimit=-2.53,
+    name="Hand"
+)
+
+JOINT_GRIPPER = RoboticManipulator.Joint(
+    0, 0, 0.01016, # offsets
+    0, 0, 0, # rotation
+    None,
+    angle=0, 
+    parentJoint=JOINT_HAND, 
+    upperLimit=2.53,
+    lowerLimit=-2.53,
+    name="Gripper"
+)
+
+# in-order joint array for convenience
+JOINTS_IN_ORDER = [
+    JOINT_BASE,
+    JOINT_SHOULDER,
+    JOINT_ARM,
+    JOINT_ELBOW,
+    JOINT_FOREARM,
+    JOINT_WRIST,
+    JOINT_HAND,
+    JOINT_GRIPPER,
+]
+
+# now we make the links
+LINK_BASE_SHOULDER = RoboticManipulator.Link(parentJoint=JOINT_BASE, name="Base -> Shoulder Link")
+LINK_SHOULDER_ARM = RoboticManipulator.Link(parentJoint=JOINT_SHOULDER, name="Shoulder -> Arm Link")
+LINK_ARM_ELBOW = RoboticManipulator.Link(parentJoint=JOINT_ARM, name="Arm -> Elbow Link")
+LINK_ELBOW_FOREARM = RoboticManipulator.Link(parentJoint=JOINT_ELBOW, name="Elbow -> Forearm Link")
+LINK_FOREARM_WRIST = RoboticManipulator.Link(parentJoint=JOINT_FOREARM, name="Forearm -> Wrist Link")
+LINK_WRIST_HAND = RoboticManipulator.Link(parentJoint=JOINT_WRIST, name="Wrist -> Hand Link")
+LINK_HAND_GIRPPER = RoboticManipulator.Link(parentJoint=JOINT_HAND, name="Hand -> Gripper Link")
+LINK_GRIPPER = RoboticManipulator.Link(parentJoint=JOINT_GRIPPER, name="Gripper Actual Link")
+
+# and now the colliders
+LINK_BASE_SHOULDER.add_collider([
+    AlignedCuboidCollider(
+        (0, 0, 0.0448), # origin
+        0.198, 0.198, 0.081, # x,y,z size
+        name="base - main section"
+    ),
+    AlignedCuboidCollider(
+        (0, 0, 0.093885), # origin
+        0.159987, 0.159987, 0.015414, # x,y,z size
+        name="base - LED ring"
+    ),
+])
+
+LINK_SHOULDER_ARM.add_collider([
+    CuboidCollider(
+        (0.999951-1, -0.0001, 0.057294), # origin
+        0.096747, 0.1148, 0.114589, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="shoulder - main joint"
+    ),
+    CuboidCollider(
+        (0.921189-1, 0.012574, 0.026108), # origin
+        0.060777, 0.120253, 0.053785, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="shoulder - motor box"
+    )
+])
+
+LINK_ARM_ELBOW.add_collider([
+    # rotation:
+    # x -> x
+    # y -> -z
+    # z -> y
+    CuboidCollider(
+        (2-2, 0.077342, -0), # origin
+        0.05264, 0.105281, 0.05264,# x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="arm - connecting box"
+    ),
+    CuboidCollider(
+        (2-2, 0.14469, -0), # origin
+        0.064, 0.06402, 0.101, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="arm - mid box"
+    ),
+    CuboidCollider(
+        (2.00015-2, 0.154575, -0.06035), # origin
+        0.0423, 0.05285, 0.0197, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="arm - side box"
+    ),
+    CuboidCollider(
+        (2.0125-2, 0.2207, -0), # origin
+        0.088, 0.088, 0.101, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="arm - top box"
+    ),
+])
+
+LINK_ELBOW_FOREARM.add_collider([
+    # rotation:
+    # x -> -y
+    # y -> -z
+    # z -> x
+    CuboidCollider(
+        (0.037725, -(3.00788-3), -0), # origin
+        0.06005, 0.07777, 0.062, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="elbow"
+    ),
+])
+
+LINK_FOREARM_WRIST.add_collider([
+    # rotation:
+    # x -> z
+    # y -> -y
+    # z -> x
+    CuboidCollider(
+        (-0.000218, 0, 4.00341-4), # origin
+        0.057091, 0.06, 0.043388, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="forearm - socket"
+    ),
+    CuboidCollider(
+        (0.0002, 0, 4.048-4), # origin
+        0.04, 0.04, 0.047896, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="forearm - bridge"
+    ),
+    CuboidCollider(
+        (0, 0, 4.13231-4), # origin
+        0.05, 0.06, 0.125736, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="forearm - main"
+    ),
+    CuboidCollider(
+        (0, 0.045, 4.158-4), # origin
+        0.0285, 0.03, 0.0465, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="forearm - side"
+    ),
+])
+
+LINK_WRIST_HAND.add_collider([
+    # rotation:
+    # x -> -y
+    # y -> -z
+    # z -> x
+    CuboidCollider(
+        (0, -(4.981-5), 0), # origin
+        0.036, 0.06, 0.03, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="wrist"
+    ),
+])
+
+LINK_HAND_GIRPPER.add_collider([
+    # rotation:
+    # x -> z
+    # y -> -y
+    # z -> x
+    CuboidCollider(
+        (-0.00005, 0, 6.0113-6), # origin
+        0.02, 0.02, 0.035, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="hand"
+    ),
+])
+
+LINK_GRIPPER.add_collider([
+    # rotation:
+    # x -> z
+    # y -> -y
+    # z -> x
+    CuboidCollider(
+        (-0.00025, 0, 7.0616-7), # origin
+        0.0235, 0.076999, 0.085355, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="gripper - main"
+    ), 
+    CuboidCollider(
+        (0.014912, -0.000219, 7.04175-7), # origin
+        0.006823, 0.082321, 0.024491, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="gripper - upper"
+    ), 
+    CuboidCollider(
+        (-0.0165, 0.0075, 7.04-7), # origin
+        0.009, 0.034, 0.02, # x,y,z size
+        0, 0, 0, # x,y,z rotation
+        name="gripper - lower"
+    ),
+])
+
+# and finally declare the arm!
+RM = RoboticManipulator([
+    JOINT_BASE,
+    JOINT_SHOULDER,
+    JOINT_ARM,
+    JOINT_ELBOW,
+    JOINT_FOREARM,
+    JOINT_WRIST,
+    JOINT_HAND,
+    JOINT_GRIPPER,
+])
+
+
+# ===========================
+# | ENVIRONMENTAL COLLIDERS |
+# ===========================
+ENVIRONMENTAL_COLLIDERS = []
+
+# import the colliders from an external file
+# TODO: check the file exists first
+Collider.import_colliders("environmentalColliders.txt", ENVIRONMENTAL_COLLIDERS)
+
+
+# ====================
+# | HELPER FUNCTIONS |
+# ====================
 
 # VERY important function.
 # returns whether the given pose is a valid (and SAFE) position.
 # get this function right, or be ready to pay 4 grand when someone breaks the arm
-def verifyPose(pose):
-    # return True # FOR TESTING
-    # rough check
-    # 1: check the pose x,y,z values against tcp limits
-    # return (pose.x <= TCP_LIMIT_UPPER_X and 
-    #         pose.x >= TCP_LIMIT_LOWER_X and
+# accepts JointPosition or PoseObject objects
+def verifyPosition(position):
+    # check type of position. Need joint angles, so we need a JointsPosition
+    # make a new object to not mutate the supplied one
+    if type(position) == pn.PoseObject:
+        pos = robot.inverse_kinematics(position)
+    elif type(position) == pn.JointsPosition:
+        pos = position
+    else:
+        # incorrect object given
+        raise TypeError(f"unsupported type {type(position)} for verifyPosition")
 
-    #         pose.y <= TCP_LIMIT_UPPER_Y and
-    #         pose.y >= TCP_LIMIT_LOWER_Y and
+    # use pos to update the joint angles
+    for i in range(6):
+        JOINTS_IN_ORDER[i+1].set_angle(pos[i])
 
-    #         pose.z <= TCP_LIMIT_UPPER_Z and
-    #         pose.z >= TCP_LIMIT_LOWER_Z
-    #         )
+    # we need to check 2 things:
+    # 1: the hard TCP bounds limits
+    # 2: the environmental colliders
 
-    # precise check
-    # 1: calculate bounds of the physical gripper from the tcp position
-    GRIPPER_WIDTH = 0.08# meters, 80mm
-    GRIPPER_HEIGHT = 0.028# meters, 28mm
-    gripperBounds = np.array([
-        [0,GRIPPER_WIDTH/2,GRIPPER_HEIGHT/2],
-        [0,-GRIPPER_WIDTH/2,GRIPPER_HEIGHT/2],
-        [0,-GRIPPER_WIDTH/2,-GRIPPER_HEIGHT/2],
-        [0,GRIPPER_WIDTH/2,-GRIPPER_HEIGHT/2]
-    ])
+    # to do both, we need the colliders of every part of the arm
+    armColliders = RM.get_colliders()
 
-    # apply roll, pitch, and yaw to bounds
-    rot =  R.from_euler("xyz", [pose.roll, pose.pitch, pose.yaw], degrees=False)
-    updatedBounds = rot.apply(gripperBounds)
+    # check TCP bounds first because its quicker
+    # also because its quicker, we can check the bounding spheres first
+    for c in armColliders:
+        cpos = c.get_position()
+        if (
+           cpos[0] + c.get_bounding_sphere_radius() > TCP_LIMIT_UPPER_X
+        or cpos[0] - c.get_bounding_sphere_radius() < TCP_LIMIT_LOWER_X
 
-    # add tcp x,y,z as offsets to get real coords
-    for i in range(len(updatedBounds)):
-        updatedBounds[i][0] += pose.x
-        updatedBounds[i][1] += pose.y
-        updatedBounds[i][2] += pose.z
+        or cpos[1] + c.get_bounding_sphere_radius() > TCP_LIMIT_UPPER_Y
+        or cpos[1] - c.get_bounding_sphere_radius() < TCP_LIMIT_LOWER_Y
 
-    # 2: check the verts of the bounding box against the tcp limits
-    print("CHECKING BOUNDS: "+str(updatedBounds))
-    print("FOR POSE: "+str(pose))
-    for i in range(len(updatedBounds)):
-        if (updatedBounds[i][0] < TCP_LIMIT_LOWER_X
-            or updatedBounds[i][0] > TCP_LIMIT_UPPER_X
+        or cpos[2] + c.get_bounding_sphere_radius() > TCP_LIMIT_UPPER_Z
+        or cpos[2] - c.get_bounding_sphere_radius() < TCP_LIMIT_LOWER_Z
+        ):
+            # collider *might* be exceeding the TCP limits. check vertex by vertex
+            for v in c.get_verts():
+                if (
+                       v[0] > TCP_LIMIT_UPPER_X
+                    or v[0] < TCP_LIMIT_LOWER_X
 
-            or updatedBounds[i][1] < TCP_LIMIT_LOWER_Y
-            or updatedBounds[i][1] > TCP_LIMIT_UPPER_Y
+                    or v[1] > TCP_LIMIT_UPPER_Y
+                    or v[1] < TCP_LIMIT_LOWER_Y
 
-            or updatedBounds[i][2] < TCP_LIMIT_LOWER_Z
-            or updatedBounds[i][2] > TCP_LIMIT_UPPER_Z
-            ):
-            print("BOUNDS CHECK FAILED")
+                    or v[2] > TCP_LIMIT_UPPER_Z
+                    or v[2] < TCP_LIMIT_LOWER_Z
+                ):
+                    # now it has DEFINITELY exceeded the limits. return false
+                    return False
+
+    # TCP check complete, now check the colliders
+    # invert it as check_collisions returns whether a collision HAS occured,
+    # and we want if one HAS NOT occured
+    return not RM.check_collisions(ENVIRONMENTAL_COLLIDERS)
+
+# returns true/false on success/failure
+# NOTE: safeMove is currently only ever ran by the armThread, 
+# so we presume thats the thread calling it in the log entries
+def safeMove(pos):
+    # check arg type
+    if type(pos) == pn.JointsPosition or type(pos) == pn.PoseObject:
+        # print(f"safeMove: verifying move to\n{pos}")
+        if verifyPosition(pos):
+            # print(f"safeMove: move verified, moving to {pos}")
+            #try:
+            robot.move(pos)  # re-indent when enabling try/except
+            #except pn.api.exceptions.NiryoRobotException as e:
+                #print(f"safeMove() - ERROR: encountered exception in safemove: {e}") 
+            logEvent(CS_A, LogEvents.MOVEMENT_VERIFY_SUCCESS, pos, f"Move to position {pos} valid")
+            return True
+        else:
+            # print(f"safeMove: Move to position {pos} unsafe, discarded")
+            logEvent(CS_A, LogEvents.MOVEMENT_VERIFY_FAIL, pos, f"Move to position {pos} Invalid")
             return False
-    # for loop ended, NOW we can call success
-    print("BOUNDS CHECK SUCCEEDED")
-    return True
+    else:
+        logEvent(CS_A, LogEvents.EXCEPTION_GENERAL, pos, f"unsupported type {type(pos)} for safeMove")
+        raise TypeError(f"unsupported type {type(pos)} for safeMove")
 
-# forward kinematics is fast. just feed it into the above
-def verifyJointposition(jointPos):
-    return verifyPose(robot.forward_kinematics(jointPos))
+# helper function specifically for sending messages to the practable websocket
+# will be used by both the practable thread and arm thread, so should be here
+# FIXME: THIS DOESNT TRY AGAIN IF IT FAILS, THAT IS REALLY BAD!!! FIX ASAP!!!
+def sendPractableMessage(thread,message):
+    if type(message) is not dict:
+        # addToLogQueue(thread, f"ERROR IN sendPractableMessage: message {message} is not a dict")
+        logEvent(thread, LogEvents.EXCEPTION_GENERAL, TypeError, f"ERROR IN sendPractableMessage: message {message} is not a dict")
+        return False
+
+    # convert message into sendable format
+    try:  # just in case
+        m = json.dumps(message)
+
+    except Exception as e:
+        # addToLogQueue(thread, f"ERROR IN sendPractableMessage: dict -> json string conversion failed for message: {message}")
+        logEvent(thread, LogEvents.EXCEPTION_GENERAL, e, f"ERROR IN sendPractableMessage: dict -> json string conversion failed for message: {message}")
+        return False
     
-
-
-# rotates the joints to the given jointposition
-# NOTE: needs to have a try/catch for hostnotreachable in case it disconnects for some reason
-def moveJointposition(jp):
-    print("moveJointPosition: attempting to verify jp: "+str(jp))
-    if (verifyJointposition(jp)):
-        print("moveJointPosition: verify success for jp: "+str(jp))
-        robot.move(jp)
+    try:
+        practable_ws.send(m)
         return True
-    else:
+    
+    except websockets.ConnectionClosed as e:
+        # addToLogQueue(thread, f"ERROR IN sendPractableMessage: Practable connection marked as closed.")
+        logEvent(thread, LogEvents.EXCEPTION_PRACTABLE, e, f"ERROR IN sendPractableMessage: Practable connection marked as closed.")
+        practableErrorEvent.set()
         return False
 
-
-# for conveinience. Just calls the above but takes degrees. might not be used outside of testing
-# def moveJointAngleDeg(angles):
-#     moveJointAngleRad(list(map(lambda x: math.radians(x), angles)))
-
-
-
-def movePose(p):
-    if (verifyPose(p)):
-        robot.move(p)
-        return True
-    else:
+    # this should never trigger, but check anyway
+    except TypeError as e:
+        # addToLogQueue(thread, f"ERROR IN sendPractableMessage: Message {message} has invalid type {type(message)}")
+        logEvent(thread, LogEvents.EXCEPTION_GENERAL, TypeError, f"ERROR IN sendPractableMessage: Message {message} has invalid type {type(message)}")
+        return False
+    
+    except Exception as e:
+        # addToLogQueue(thread, f"ERROR IN sendPractableMessage: Exception: {e}")
+        logEvent(thread, LogEvents.EXCEPTION_GENERAL, e, f"ERROR IN sendPractableMessage: Exception: {e}")
         return False
 
+# to be called on first connection after robot is turned off
+def setupRobot():
+    global robot
+    global gripperOpen
+    gripperOpen = True # annoyingly, we need this variable
+    robot.open_gripper()
+    robot.move(robot.get_home_pose())
+    robot.set_home_pose(pn.JointsPosition(0, 0.5, -1.25, 0,0,0))
 
+def logEvent(thread, event, eventData, information):
+    # format the message correctly
+    # m = f"{time.strftime("%Y-%d-%mT%H:%M:%SZ",time.gmtime())} - {thread} - {message}\n"
+    m = f"{time.strftime("%Y-%d-%mT%H:%M:%SZ",time.gmtime())}" + "|"
+    m += f"{thread}" + "|"
+    m += f"{event}" + "|"
+    m += f"{eventData}" + "|"
+    m += f"{information}"
+    m += "\n"
 
+    LOG_QUEUE.put(m)
 
-# purely for testing safely. DO NOT MAKE AVAILABLE TO USERS
-def rotateJoint(jointNumber, rotInRad):
-    j = robot.get_joints().to_list()
-    j[jointNumber] += rotInRad
-    robot.move(pn.JointsPosition(j[0],j[1],j[2],j[3],j[4],j[5]))
+    # we also print each message so we have a live feed
+    print(m)
 
-def setJoint(jointNumber, rotInRad):
-    j = robot.get_joints().to_list()
-    j[jointNumber] = rotInRad
-    robot.move(pn.JointsPosition(j[0],j[1],j[2],j[3],j[4],j[5]))
+# ==================
+# | INITIALISATION |
+# ==================
 
-# setup practable websocket connection
-async def dataHandler():
-    # establish connection
-    async with wsconnect(PRACTABLE_WEBSOCKET_ADDRESS) as websoc:
-        # we will stop the loop via a user command or an error
-        frozenTime = 0
-        gripperOpen = True
-        while True:
-            # when connected, things should always go as follows:
-            #   recieve and interperate request from practable
-            #   if command is good, send to arm
-            #   send success or fail message back to practable
+# TODO: check and read config file
 
-            response = await websoc.recv()
-            print (response)# TESTING AND DEBUG
+robot = None
+#homePose = robot.forward_kinematics(pn.JointsPosition(0,0.5,-1.25,0,0,0))
+#robot.set_home_pose(homePose)
 
-            # convert response from json to python dict
+practable_ws = None
+
+# move this later
+practableThreadKillEvent = threading.Event()
+
+def practableThreadFunction():
+    logEvent(CS_P, LogEvents.THREAD_STARTED, CS_P, f"PRACTABLE THREAD STARTED")
+    # globals
+    global practable_ws
+
+    while not practableThreadKillEvent.is_set():
+        # PLAN
+        # ws initialised as None.
+        # on function enter, check if none.
+        # if none, raise connectionclosed 
+
+        # WE NEED 2 LOOPS: 
+        # one if connection closed
+        # one if connection failed (couldn't connect in the first place)
+
+        try:
+            # main code here
+            if practable_ws is None:
+                # this triggers the code below to begin connection attempts
+                raise websockets.ConnectionClosedError(None, None)
+            
+            # wait for an incoming message
+            incoming = practable_ws.recv()
+            # print(f"{CS_P}recieved message:\n{incoming}")
+            # addToLogQueue(CS_P, f"recieved message:\n{incoming}")
+            logEvent(CS_P, LogEvents.PRACTABLE_PACKET_RECIEVED, {incoming}, f"recieved message:\n{incoming}")
+
+            # message verification
+            # check if json is valid
             try:
-                responseJSON = json.loads(response)
+                messageJSON = json.loads(incoming)
             except json.decoder.JSONDecodeError:
                 # command was bad json. send a reply stating as such
-                await websoc.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: BAD JSON - FAILED TO DECODE"}')
-                print("RECEIVED BAD COMMAND: "+str(response))
+                sendPractableMessage(CS_P, {
+                    "replyComm":"NOT_SET",
+                    "result":"fail",
+                    "displayText":"Error: Invalid command.",
+                    "message":"ERROR: BAD JSON - FAILED TO DECODE"
+                })
+                logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"RECEIVED BAD COMMAND: {messageJSON}")
                 continue
 
-            # we now have valid json. interperate it.
-            try:
-                command = responseJSON["command"]
-            except KeyError:
+            # json is correct, check if command variable exists
+            if "command" not in messageJSON:
+                sendPractableMessage(CS_P, {
+                    "replyComm":"NOT_SET",
+                    "result":"fail",
+                    "displayText":"Error: Invalid command.",
+                    "message":"ERROR: COMMAND ATTRIBUTE NOT SET FOR RECIEVED COMMAND"})
+                logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"ERROR: COMMAND NOT SET IN INCOMING JSON: {messageJSON}")
+                continue
+
+            # command exists, check if its a real command
+            if messageJSON["command"] not in VALID_COMMANDS:
                 # command not present. reply with error
-                await websoc.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: COMMAND ATTRIBUTE NOT SET FOR RECIEVED COMMAND"}')
-                print("ERROR: COMMAND NOT SET IN INCOMING JSON: "+str(responseJSON))
+                sendPractableMessage(CS_P, {
+                    "replyComm":"NOT_SET",
+                    "result":"fail",
+                    "displayText":"Error: Invalid command.",
+                    "message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"})
+                logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"ERROR: COMMAND NOT RECOGNISED: {messageJSON}")
                 continue
 
-            # check for frozen status
-            if (int(datetime.datetime.now().timestamp()) < frozenTime):
-                # arm is frozen, reject command and continue
-                await websoc.send('{"replyComm":command,"result":"fail","displayText":"Command rejected, the arm is currently frozen","message":"REJECTED COMMAND WHILE FROZEN"}')
-                print("RECIEVED COMMAND BUT ARM FROZEN")
+            # command is real, check the args
+            typeCorrectArgs = {}
+            for i in messageJSON:
+                if i != "command":
+                    try:
+                        typeCorrectArgs[i] = VALID_COMMANDS[messageJSON["command"]][i](messageJSON[i])
+                    except:
+                        # type mismatch, invalid command
+                        sendPractableMessage(CS_P, {
+                            "replyComm":"NOT_SET",
+                            "result":"fail",
+                            "displayText":"Error: Invalid command.",
+                            "message":f"ERROR: ARGUMENT TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}"})
+                        logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, {messageJSON[i]}, f"ERROR: COMMAND TYPE MISMATCH: {messageJSON[i]} IS NOT TYPE {VALID_COMMANDS[messageJSON["command"]][i]}")
+                        break
+
+            # need to check again, previous continue just breaks the arg check loop
+            if len(typeCorrectArgs) != len(messageJSON)-1:  # -1 to account for missing "command"
                 continue
 
-            # command variable set. interperate it
-            match command:
+            # now that we have a 100% valid command and args, we can do any final pre-processing
+            match messageJSON["command"]:
+                # these commands need little/no pre-processing and can be put directly in the queue
+                # each command needs a case so that the acknoledgements can be personalised
+                case "move_tcp":
+                    COMMAND_QUEUE.put(
+                        ("move_tcp",
+                        pn.PoseObject(
+                            typeCorrectArgs["x"],
+                            typeCorrectArgs["y"],
+                            typeCorrectArgs["z"],
+                            typeCorrectArgs["roll"],
+                            typeCorrectArgs["pitch"],
+                            typeCorrectArgs["yaw"],
+                        )
+                        )
+                    )
+
+                case "move_jp":
+                    COMMAND_QUEUE.put(
+                        ("move_jp",
+                        pn.JointsPosition( 
+                                typeCorrectArgs["j0"],
+                                typeCorrectArgs["j1"],
+                                typeCorrectArgs["j2"],
+                                typeCorrectArgs["j3"],
+                                typeCorrectArgs["j4"],
+                                typeCorrectArgs["j5"]
+                            )
+                            )
+                    )
+
+                case "update_jog_jp":
+                    COMMAND_QUEUE.put(
+                        ("update_jog_jp",
+                        pn.JointsPosition( 
+                                typeCorrectArgs["j0"],
+                                typeCorrectArgs["j1"],
+                                typeCorrectArgs["j2"],
+                                typeCorrectArgs["j3"],
+                                typeCorrectArgs["j4"],
+                                typeCorrectArgs["j5"]
+                            )
+                            )
+                    )
+
+                case "gripper_open":
+                    COMMAND_QUEUE.put(("gripper_open",None))
+
+                case "gripper_close":
+                    COMMAND_QUEUE.put(("gripper_close",None))
+
+                case "gripper_toggle":
+                    COMMAND_QUEUE.put(("gripper_toggle",None))
+
+                case "gripper_control":
+                    COMMAND_QUEUE.put(("gripper_control", typeCorrectArgs))
+
                 case "signal":
-                    # command could be malformed. check just to be safe
-                    try:
-                        print(responseJSON["text"])
-                        await websoc.send('{"replyComm":"signal","result":"success","displayText":"","message":"Signal recieved successfully"}')
-                    except KeyError:
-                        print("ERROR: RECIEVED MALFORMED SIGNAL: "+str(responseJSON))
-                        await websoc.send('{"replyComm":"NOT_SET","result":"fail","displayText":"Error: Invalid command.","message":"ERROR: COMMAND ATTRIBUTE NOT SET FOR RECIEVED COMMAND"}')
+                    # dont do anything with the command queue, just print to console and log
+                    print(f"{CS_P}Signal Recieved: {typeCorrectArgs["text"]}")
 
-                case "moveTCP":
-                    # command could be malformed. check just to be safe
-                    try:
-                        # print to console
-                        print("Recieved moveTCP command: moving to:"
-                              +"\nx: "+responseJSON["x"]
-                              +"\ny: "+responseJSON["y"]
-                              +"\nz: "+responseJSON["z"]
-                              +"\nroll: "+responseJSON["roll"]
-                              +"\npitch: "+responseJSON["pitch"]
-                              +"\nyaw: "+responseJSON["yaw"]
-                              )
-                        # actually move
-                        # NOTE: given values are in cm not mm
-                        if (movePose(pn.PoseObject(float(responseJSON["x"]), float(responseJSON["y"]), float(responseJSON["z"]), float(responseJSON["roll"]), float(responseJSON["pitch"]), float(responseJSON["yaw"])))):
-                            # move completed successfully
-                            await websoc.send('{"replyComm":"moveTCP","result":"success","displayText":"Move Complete","message":"TCP MOVE COMPLETE"}')
-                            print("TCP move successful")
-                        else:
-                            # move failed
-                            await websoc.send('{"replyComm":"moveTCP","result":"fail","displayText":"Move Failed: Location Invalid","message":"TCP MOVE FAIL - INVALID LOCATION"}')
-                            print("ERROR: TCP MOVE INVALID")
+                case "calibrate":
+                    COMMAND_QUEUE.put(("calibrate",None))
+
+                case "go_home":
+                    COMMAND_QUEUE.put(("go_home",None))
+
+                case "mutable_move_tcp":
+                    COMMAND_QUEUE.put(
+                        ("mutable_move_tcp",
+                        pn.PoseObject(
+                            typeCorrectArgs["x"],
+                            typeCorrectArgs["y"],
+                            typeCorrectArgs["z"],
+                            typeCorrectArgs["roll"],
+                            typeCorrectArgs["pitch"],
+                            typeCorrectArgs["yaw"],
+                        )
+                        )
+                    )
                     
-                    except KeyError:
-                        # malformed command
-                        print("ERROR: RECIEVED MALFORMED moveTCP: "+str(responseJSON))
-                        await websoc.send('{"replyComm":"moveTCP","result":"fail","displayText":"Error: moveTCP command is missing required arguments.","message":"ERROR: moveTCP COMMAND IS MISSING REQUIRED ARGUMENTS"}')
-                
-                case "moveJoints":
-                    # command could be malformed. check just to be safe
-                    try:
-                        # print to console
-                        print("Recieved moveJoints command: moving to:"
-                              +"\nj0: "+responseJSON["j0"]
-                              +"\nj1: "+responseJSON["j1"]
-                              +"\nj2: "+responseJSON["j2"]
-                              +"\nj3: "+responseJSON["j3"]
-                              +"\nj4: "+responseJSON["j4"]
-                              +"\nj5: "+responseJSON["j5"]
-                              )
-                        # actually move
-                        # NOTE: given values are in cm not mm
-                        if (moveJointposition(pn.JointsPosition(float(responseJSON["j0"]), float(responseJSON["j1"]), float(responseJSON["j2"]), float(responseJSON["j3"]), float(responseJSON["j4"]), float(responseJSON["j5"])))):
-                            # move completed successfully
-                            await websoc.send('{"replyComm":"moveJoints","result":"success","displayText":"Move Complete","message":"JOINTS MOVE COMPLETE"}')
-                            print("Joints move Successful")
-                        else:
-                            # move failed
-                            await websoc.send('{"replyComm":"moveJoints","result":"fail","displayText":"Move Failed: Location Invalid","message":"JOINTS MOVE FAIL - INVALID LOCATION"}')
-                            print("ERROR: JOINTS MOVE INVALID")
-                    
-                    except KeyError:
-                        print("ERROR: RECIEVED MALFORMED moveJoints: "+str(responseJSON))
-                        await websoc.send('{"replyComm":"moveJoints","result":"fail","displayText":"Error: moveJoints command is missing required arguments.","message":"ERROR: moveJoints COMMAND IS MISSING REQUIRED ARGUMENTS"}')
 
-                case "callibrate":
-                    # no argument, so cannot be malformed.
-                    # just call calibrate
-                    print("Callibrating robot...")
-                    robot.calibrate_auto()
-                    await websoc.send('{"replyComm":"callibrate","result":"success","displayText":"Callibration Complete","message":"ARM CALLIBRATED"}')
-                    print("Callibration complete!")
+                case "mutable_move_jp":
+                    COMMAND_QUEUE.put(
+                        ("mutable_move_jp",
+                        pn.JointsPosition( 
+                                typeCorrectArgs["j0"],
+                                typeCorrectArgs["j1"],
+                                typeCorrectArgs["j2"],
+                                typeCorrectArgs["j3"],
+                                typeCorrectArgs["j4"],
+                                typeCorrectArgs["j5"]
+                            )
+                            )
+                    )
 
-                case "goHome":
-                    # home position should always be safe, don't bother checking
-                    movePose(homePose)
-                    print("Moved Home")
-                    await websoc.send('{"replyComm":"goHome","result":"success","displayText":"Home Move Complete","message":"HOME MOVE COMPLETE"}')
+                case "idle":
+                    COMMAND_QUEUE.put(("idle", None))
 
-                case "setGripper":
-                    pass
-                    # command could be malformed, check just to be safe
-                    try:
-                        if (responseJSON["state"] == "open"):
-                            robot.open_gripper()
-                            gripperOpen = True
-                            await websoc.send('{"replyComm":"setGripper","result":"success","displayText":"Gripper Opened","message":"GRIPPER OPENED"}')
+                # this should never trigger, should be filtered out by above. check anyway
+                case _:
+                    sendPractableMessage(CS_P, {
+                        "replyComm":"NOT_SET",
+                        "result":"fail",
+                        "displayText":"Error: Invalid command.",
+                        "message":"ERROR: COMMAND ATTRIBUTE VALUE NOT RECOGNISED"
+                    })
+                    logEvent(CS_P, LogEvents.PRACTABLE_ERROR_BAD_PACKET, messageJSON, f"congratulations! you did the impossible and triggered the default case in the command match statement! json:\n{messageJSON}")
+                    continue
+
+            # case hit success, send an acknoledgement of reciept
+            sendPractableMessage(CS_P, {
+                "ACK":messageJSON["command"]
+            })
+
+        # technically we only need to catch ConnectionClosed, but better be safe
+        except (websockets.ConnectionClosedOK, websockets.ConnectionClosedError ,websockets.ConnectionClosed) as e:
+            # check for first time connection
+            if practable_ws is None:
+                logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, "", f"practable websocket is None, making first connection")
+            else:
+                # log a bunch of stuff. its about to get set to None anyway
+                logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, e, f"Practable thread raised {e}. attempting to reconnect")
+
+            # reconnect with the websocket
+            # this needs its own while loop and try/except
+            practable_ws = None
+            while practable_ws is None:
+                try:
+                    logEvent(CS_P, LogEvents.PRACTABLE_CONNECTION_ATTEMPT, PRACTABLE_WEBSOCKET_ADDRESS, f"Attempting to connect to practable address {PRACTABLE_WEBSOCKET_ADDRESS}")
+                    practable_ws = connect(PRACTABLE_WEBSOCKET_ADDRESS)
+                    # if this doesn't raise an exception, we will reach this
+                    logEvent(CS_P, LogEvents.PRACTABLE_CONNECTION_SUCCESS, "", f"Practable thread successfuly connected to websocket {practable_ws}")
+                    break
+
+                # there are too many exception types to handle individually, just do them all
+                except Exception as e:
+                    logEvent(CS_P, LogEvents.EXCEPTION_PRACTABLE, e, f"Practable thread raised {e}. attempting to reconnect")
+
+                # above only breaks the loop, need to check again
+                if practable_ws is None:
+                    sleep(CONNECTION_ATTEMPT_COOLDOWN_PRACTABLE)
+
+                # if by here a connection has been made, the loop will exit
+                logEvent(CS_P, LogEvents.PRACTABLE_CONNECTION_SUCCESS, "", f"Practable thread successfuly connected to websocket {practable_ws}")
+
+    # code here runs if the thread is killed
+    logEvent(CS_P, LogEvents.THREAD_DIED, CS_P, f"PRACTABLE THREAD DIED")
+
+# move this later
+armThreadKillEvent = threading.Event()
+
+def armThreadFunction():
+    global robot
+    global gripperOpen
+    # this needs aditional safety stuff, but I need to test it for now
+    bufferedCommand = None
+    command = None
+
+    # for the connection function
+    exc = None
+    connectionAttemptEnded = threading.Event()
+
+    # need this later for threading reasons
+    def armConnectHelper():
+        global robot
+        nonlocal exc
+        try:
+            robot = pn.NiryoRobot(ROBOT_IP)
+
+        # this can ONLY throw ClientNotConnected exception
+        except pn.api.exceptions.ClientNotConnectedException as e:
+            exc = e
+
+        # just in case
+        except Exception as e:
+            exc = e
+
+        # to signify we are not hanging anymore
+        finally:
+            connectionAttemptEnded.set()
+
+    # for the watcher function
+    # need 2 to avoid busy waiting
+    commandStarted = threading.Event()
+    commandExecuted = threading.Event()
+
+    # special case if something goes wrong in the main arm thread and we need to stop the current command
+    commandAborted = threading.Event()
+
+    # we need a thread to see if any of the arm function calls hang
+    def armWatcherFunction():
+        while True:
+            if not commandStarted.wait(timeout=300):
+                # reset to base pose if no commands recieved after long time
+                # addToLogQueue(CS_A, f"No commands detected for 5 minutes, inserting idle command")
+                logEvent(CS_A, LogEvents.ARM_IDLE, "300", f"No commands detected for 5 minutes, inserting idle command")
+                COMMAND_QUEUE.put(("idle",None))
+                commandStarted.wait()
+            commandStarted.clear()
+
+            # check for abort
+            if commandAborted.is_set():
+                # stop now. it will never be completed
+                logEvent(CS_A, LogEvents.ARM_COMMAND_ABORTED, {command}, f"Aborted command: {command}")
+                commandAborted.clear()
+                continue
+
+            commandStartTime = time.time()
+
+            # make a local copy of the command to remove race condition
+            localCommand = command
+
+            # special case for calibration. No other command should take longer than 10s
+            if localCommand is not None and localCommand[0] == "calibrate":
+                t = 30
+            else:
+                t = 10
+
+            # check if command times out
+            if not commandExecuted.wait(timeout=t):
+                # things to be done ONCE per timed out command
+                logEvent(CS_A, LogEvents.ARM_COMMAND_TIMEOUT, localCommand, f"ERROR: Command {localCommand} hanging! Network connection likely dead!")
+                sendPractableMessage(CS_A, {
+                    "status":"hanging"#FIXME: make better once UI is more final
+                })
+
+                while not commandExecuted.wait(timeout=30):
+                    # things to be done every so often while current command is hanging
+                    t = time.time()-commandStartTime
+                    logEvent(CS_A, LogEvents.ARM_COMMAND_TIMEOUT_UPDATE, t, f"Command {localCommand} has been hanging for {t} seconds")
+            
+            commandExecuted.clear()
+            t = time.time()-commandStartTime
+            logEvent(CS_A, LogEvents.ARM_COMMAND_COMPLETED, f"command: {localCommand}, time: {t}", f"Command {localCommand} completed in {t} seconds")
+
+            # special case for idle commands. we wait here until next command
+            if localCommand[0] == "idle":
+                commandStarted.wait()
+
+    # just in case
+    commandStarted.clear()
+    commandExecuted.clear()
+
+    # setup watcher thread if it doesnt exist already
+    # TODO: bugfix if the main arm thread dies but the watcher doesn't
+    armWatcherThread = threading.Thread(target=armWatcherFunction, args=[])
+    armWatcherThread.daemon = True
+    armWatcherThread.start()
 
 
-                        elif (responseJSON["state"] == "close"):
-                            robot.close_gripper()
-                            gripperOpen = False
-                            await websoc.send('{"replyComm":"setGripper","result":"success","displayText":"Gripper Closed","message":"GRIPPER CLOSED"}')
+    while not armThreadKillEvent.is_set():
+        try:
+            # check connection exists
+            if robot is None:
+                # this will trigger code in the except to establish a connection
+                raise pn.api.exceptions.ClientNotConnectedException("robot is None")
 
-                        elif (responseJSON["state"] == "toggle"):
-                            if (gripperOpen):
-                                robot.close_gripper()
-                                gripperOpen = False
-                                await websoc.send('{"replyComm":"setGripper","result":"success","displayText":"Gripper Closed","message":"GRIPPER CLOSED"}')
+            # calibrate if needed
+            if robot.need_calibration():
+                robot.calibrate_auto()
+                time.sleep(1)
+
+            # check for collision
+            if robot.collision_detected:
+                robot.clear_collision_detected()
+                # move to a known safe pose
+                robot.move(pn.JointsPosition(0, 0.5, -1.25, 0,0,0))
+
+                # and set command to none so whatever did it doesnt happen again
+                command = None
+
+            # get the command for this itteration
+            # first, check if its still set due to an exception interrupting it
+            # TODO add timeout that checks for thread kill event
+            if command is None:
+                # next, check if there is a buffered command
+                if bufferedCommand is None:
+                    # get a new command
+                    command = COMMAND_QUEUE.get()
+                else:
+                    command = bufferedCommand
+                    bufferedCommand = None
+
+            # we now have the command, lets execute it
+            (com, args) = command
+            logEvent(CS_A, LogEvents.ARM_COMMAND_STARTED, command, f"begining execution of command: {command}")
+            sendPractableMessage(CS_A, {
+                "executing":com,
+                "state":"In-Progress"
+            })
+
+            # for watcher thread
+            commandStarted.set()
+
+            match com:
+                case "move_tcp":
+                    safeMove(args)
+
+                case "move_jp":
+                    safeMove(args)
+
+                case "update_jog_jp":
+                    final = args[0:6]
+                    targets = robot.get_joints()[0:6]  # current angle set as default for safety reasons
+                    timeout = 0
+                    while True:
+                        # main block
+                        angles = robot.get_joints()[0:6]
+                        jog = [0,0,0,0,0,0]
+
+                        # check for updates to the target
+                        if COMMAND_QUEUE.qsize() > 0 and bufferedCommand is None:
+                            update = COMMAND_QUEUE.get()
+                            if update[0] == "update_jog_jp":
+                                final = update[1][0:6]
                             else:
-                                robot.open_gripper()
-                                gripperOpen = True
-                                await websoc.send('{"replyComm":"setGripper","result":"success","displayText":"Gripper Opened","message":"GRIPPER OPENED"}')
+                                bufferedCommand = update
+            
+                        # find remaining angles for all joints
+                        remaining = [0,0,0,0,0,0]
+                        for i in range(6):
+                            remaining[i] = final[i] - angles[i]
+            
+                        # check if at final destination
+                        if np.all(list(map((lambda x: abs(x) <= 0.01), remaining))):
+                            # print("REACHED")
+                            break
+            
+                        # check if all joints at targets yet, assigning new ones and jogging if so
+                        if np.all(list(map((lambda x, y: abs(x-y) <= 0.01), angles, targets))) or time.time() > timeout:
+                            for i in range(6):
+                                if abs(remaining[i]) > 0.001:
+                                    jog[i] = math.copysign(min(abs(remaining[i]), 0.2), remaining[i])
+                                    targets[i] += jog[i]
+                            # print(f"NEW TARGETS: {targets}")
+                            # print(f"JOGGING: {jog}")
+                            robot.jog(pn.JointsPosition(*jog))
+                            timeout = time.time()+1
+            
+                    sleep(0.2)
+                    # print(f"FINAL LOCATION: {robot.get_joints()[0]}")
+
+                case "gripper_open":
+                    robot.open_gripper()
+                    gripperOpen = True
+
+                case "gripper_close":
+                    robot.close_gripper()
+                    gripperOpen = False
+
+                case "gripper_toggle":
+                    if gripperOpen == None:
+                        # could assign default, for now just do nothing
+                        pass
+                    elif gripperOpen:
+                        robot.close_gripper()
+                        gripperOpen = False
+                    else:
+                        robot.open_gripper()
+                        gripperOpen = True
+
+                case "gripper_control":
+                    robot.control_gripper(
+                        args["position"],
+                        args["speed"],
+                        args["max_torque"],
+                        args["hold_torque"]
+                    )
+                    gripperOpen = None
+
+                case "calibrate":
+                    robot.calibrate_auto()
+
+                case "go_home":
+                    # use the saved home pose so it works when the user changes it
+                    # still need to check it's safe,
+                    # otherwise users could use an unsafe home pose to bypass the checks
+                    safeMove(robot.get_home_pose())
+
+                case "mutable_move_tcp":
+                    target = args
+                    # check for updates to the target
+                    while COMMAND_QUEUE.qsize() > 0 and bufferedCommand is None:
+                        update = COMMAND_QUEUE.get()
+                        if update[0] == "mutable_move_tcp":
+                            target = update[1]
+                            logEvent(CS_A, LogEvents.ARM_COMMAND_MUTABLE_UPDATE, target, f"Updated mutable_move_tcp target to {target}")
                         else:
-                            # invalid state given. send fail message
-                            print("ERROR: INVALID GRIPPER STATE RECIEVED: "+responseJSON)
-                            await websoc.send('{"replyComm":"setGripper","result":"fail","displayText":"Error: Invalid Gripper state","message":"INVALID GRIPPER STATE RECIEVED"}')
-                    
-                    except KeyError:
-                        print("ERROR: RECIEVED MALFORMED setGripper: "+str(responseJSON))
-                        await websoc.send('{"replyComm":"setGripper","result":"fail","displayText":"Error: setGripper command is missing required arguments.","message":"ERROR: setGripper COMMAND IS MISSING REQUIRED ARGUMENTS"}')
+                            bufferedCommand = update
 
-                case "freeze":
-                    # check for malformed message
-                    try:
-                        frozenTime =  int(datetime.datetime.now().timestamp()) + int(responseJSON["time"])
-                        print("ARM FROZEN FOR "+str(int(responseJSON["time"]))+ "SECONDS")
-                        await websoc.send('{"replyComm":"freeze","result":"success","displayText":"Arm has been frozen","message":"ARM FROZEN")}')
+                    safeMove(target)
 
-                        
-                    except KeyError:
-                        print("ERROR: RECIEVED MALFORMED freeze: "+str(responseJSON))
-                        await websoc.send('{"replyComm":"freeze","result":"fail","displayText":"Error: freeze command is missing required arguments.","message":"ERROR: freeze COMMAND IS MISSING REQUIRED ARGUMENTS"}')
+                case "mutable_move_jp":
+                    target = args
+                    # check for updates to the target
+                    while COMMAND_QUEUE.qsize() > 0 and bufferedCommand is None:
+                        update = COMMAND_QUEUE.get()
+                        if update[0] == "mutable_move_jp":
+                            target = update[1]
+                            logEvent(CS_A, LogEvents.ARM_COMMAND_MUTABLE_UPDATE, target, f"Updated mutable_move_jp target to {target}")
+                        else:
+                            bufferedCommand = update
 
+                    safeMove(target)
+
+                case "idle":
+                    # behaviour when no commands are recieved for an extended period
+                    # right now, just go home and open the gripper
+                    if not gripperOpen:
+                        robot.open_gripper()
+                        gripperOpen = True
+                    robot.move(robot.get_home_pose())
+
+            # log successful execution
+            sendPractableMessage(CS_A, {
+                "executing":com,
+                "state":"complete"
+            })
+
+            # notify watcher
+            commandExecuted.set()
+
+            # need to reset command to None
+            command = None
+
+        # main exceptions 
+
+        # NOTE
+        # Because the result of calling any NiryoRobot methods depends on the connection to the arm,
+        # what happens when something goes wrong can vary depending on a lot of factors.
+        #
+        # The most important factor, is wether you are using a Windows machine (likely for developement)
+        # or an actual Raspberry Pi.
+        # Non-Raspberry Pi Linux behaviour is untested and will likely depend on the exact distro and setup.
+        # You should test this yourself if you are working with Linux.
+        # Mac behaviour is completely untested.
+
+        # RASPBERRY PI BEHAVIOUR:
+        # if the connection drops at any time for any reason, the Pi will simply
+        # wait until it comes back, hanging in the meantime.
+
+        # This means no exception is ever raised. 
+        # The watcher thread will detect this behaviour and log it accordingly
+
+
+        # WINDOWS BEHAVIOUR:
+        # my obersvations from the arm connection method:
+        # the arm appears to allow at any given time:
+        #   a single fully alive and served connection (MAIN)
+        #   2 (more) alive but hung connections (QUEUED)
+
+        # MAIN and QUEUED connections show the message "connected on port xxxx" when made
+        # any more attempted connections simply hang with no message (HUNG)
+
+        # if the MAIN connection is closed successfully, 
+        # one of the QUEUED connections becomes the MAIN
+        # and a new QUEUED slot opens up
+
+        # !!!HOWEVER!!!
+        # the TCP connections are NEVER timedout by the arm, 
+        # so if the MAIN connection drops on the client pc (unplugged cable, etc)
+        # the connection is PERMINANTLY BROKEN because the arm still considers it the MAIN
+        # and refuses any others until it is closed sucessfully which is now impossible
+        # as the client has droppped the connection 
+
+        # if an attempted connection fails (cable out or arm off), two different exceptions can occur
+        # if QUEUED or MAIN connection (message "connected on port xxxx" shows), we get HostNotReachable
+        # if HUNG connection (nothing shows, just hangs), we get ClientNotConnected
+
+        # RAISED WHEN:
+        #   bad command (move with invalid coords etc)
+        except pn.api.exceptions.NiryoRobotException as e:
+            logEvent(CS_A, LogEvents.EXCEPTION_ARM, f"{e}-{command}", f"NiryoRobotException on command {command}. Command skipped")
+
+            # in this case, nothing is wrong connection wise
+            # we simply need to skip the last command
+            command = None
+
+
+        # RAISED WHEN:
+        #   bad ip address on connection attempt
+        #   cable unplugged on connection attempt
+        #   call function on properly disconnected robot variable
+        #       can filter for by setting to None
+        #       or checking type(robot)
+        #   the robot is turned off
+        #   QUEUED connection disconnected, sometimes (see above)
+        except pn.api.exceptions.ClientNotConnectedException as e:
+            logEvent(CS_A, LogEvents.EXCEPTION_ARM, f"{e}-{command}", f"ClientNotConnectedException encountered on command {command}. Attempting to reconnect...")
+            # in this case, we need to attempt to re-connect to the arm
+            # every time you try to connect to the arm, there is a chance the process will hang
+            # therefore, we use another temporary thread to attempt the connection
+
+            # reset robot to None to try to kill old connection
+            robot = None
+
+            # we use a while true as we want to keep trying to connect
+            while True:
+
+                connectionThread = threading.Thread(target=armConnectHelper, args=[])
+                connectionThread.daemon = True
+                connectionThread.start()
+
+                while not connectionAttemptEnded.wait(timeout=30):
+                    # we are likely hanging indefinitely at this point.
+                    # do logging stuff and keep waiting
+                    logEvent(CS_A, LogEvents.ARM_CONNECTION_ATTEMPT_TIMEOUT, 30, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
+                    # log stuff here
+
+                # we have triggered the event, now we need to reset it
+                connectionAttemptEnded.clear()
+
+                # the connection attempt has ended, but it could have encountered an exception
+                if exc is None:
+                    # successfully connected
+                    logEvent(CS_A, LogEvents.ARM_CONNECTION_SUCCESS, ROBOT_IP, f"SUCCESSFULLY CONNECTED TO ARM AT {ROBOT_IP}")
+                    setupRobot()
+                    break
+                else:
+                    # there's an exception, try again in 10 secs
+                    logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION {exc} RETRYING IN 10 SECS")
+                    time.sleep(10)
+
+                    # remember to reset exc
+                    exc = None
             
-            # TESTING
-            # if (responseJSON["command"] == "rotateJoint"):
-            #     rotateJoint(int(responseJSON["joint"]),float(responseJSON["rad"]))
+
+        # RAISED WHEN:
+        #   call function on previously connected but now disconnected robot
+        #       this means the connection is permanently deadlocked. Too bad!
+        #   HUNG connection disconnected, sometimes (see above)
+        except pn.api.exceptions.HostNotReachableException as e:
+            logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"HostNotReachable RAISED! VERY LIKELY TO HANG! Attempting to reconnect:")
+            
+            # the rest is the same as above
+
+            # reset robot to None to try to kill old connection
+            robot = None
+
+            # we use a while true as we want to keep trying to connect
+            while True:
+
+                connectionThread = threading.Thread(target=armConnectHelper, args=[])
+                connectionThread.daemon = True
+                connectionThread.start()
+
+                while not connectionAttemptEnded.wait(timeout=30):
+                    # we are likely hanging indefinitely at this point.
+                    # do logging stuff and keep waiting
+                    logEvent(CS_A, LogEvents.ARM_CONNECTION_HANGING, 30, f"CONNECTION THREAD TIMED OUT - LIKELY HANGING INDEFINITELY")
+                    # log stuff here
                 
+                # we have triggered the event, now we need to reset it
+                connectionAttemptEnded.clear()
+
+                # the connection attempt has ended, but it could have encountered an exception
+                if exc is None:
+                    # successfully connected
+                    print(f"{CS_A}SUCCESSFULLY CONNECTED TO ARM")
+                    # addToLogQueue(CS_A, f"SUCCESSFULLY CONNECTED TO ARM")
+                    logEvent(CS_A, LogEvents.ARM_CONNECTION_SUCCESS, ROBOT_IP, f"SUCCESSFULLY CONNECTED TO ARM")
+                    setupRobot()
+                    break
+                else:
+                    # there's an exception, try again in 10 secs
+                    logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"ARM CONNECTION THREAD ENCOUNTERED EXCEPTION {exc} RETRYING IN 10 SECS")
+                    time.sleep(10)
+
+                    # remember to reset exc
+                    exc = None
+
             
 
+        # RAISED WHEN:
+        #   currently unknown. susptected to be internal only.
+        #   added for posterity and in case it triggers
+        except pn.api.exceptions.TcpCommandException as e:
+            logEvent(CS_A, LogEvents.EXCEPTION_ARM, e, f"TcpCommandException encountered. HOW DID THIS HAPPEN?")
+            pass
+
+    # code here runs if the thread is killed
+    logEvent(CS_A, LogEvents.THREAD_DIED, CS_A, f"ARM THREAD KILLED")
+
+
+
+
+# ====================
+# | MAIN THREAD CODE |
+# ====================
+
+practableThread = threading.Thread(target=practableThreadFunction, args=[])
+practableThread.start()
+
+armThread = threading.Thread(target=armThreadFunction, args=[])
+armThread.start()
+
+# LOG SETUP TODO try catch
+# check log directory exists, make if not
+if not os.path.exists(LOG_DIRECTORY):
+    os.makedirs(LOG_DIRECTORY)
+
+# create logfile and write header
+logFileName = os.path.join(LOG_DIRECTORY, f"LOG-{time.strftime("%Y-%d-%m-%H-%M-%S",PROGRAM_START_TIME)}.log")
+with open(logFileName, "at") as logFile:
+    logFile.write("# ========== Practable - Niryo Control Server ==========\n")
+    logFile.write("!HEADER\n")
+    logFile.write(f"startTime: {time.strftime("%Y-%d-%mT%H:%M:%SZ",PROGRAM_START_TIME)}\n")
+
+    # header over, start body
+    logFile.write("!BODY\n")
+
+
+# need to do SOMETHING with the main thread, otherwise we just instantly close
+while True:
+    masterThreadEvent.wait(timeout=15)
+    # main maintainance loop
+    # check health of other threads
+    if not practableThread.is_alive():
+        logEvent(CS_M, LogEvents.THREAD_DIED, CS_P, f"PRACTABLE THREAD DEAD - RESTARTING...")
+        practableThread = threading.Thread(target=practableThreadFunction, args=[])
+        practableThread.start()
+        logEvent(CS_M, LogEvents.THREAD_STARTED, CS_P, f"PRACTABLE THREAD RESTARTED")
         
 
-asyncio.run(dataHandler())
+    if not armThread.is_alive():
+        logEvent(CS_M, LogEvents.THREAD_DIED, CS_A, f"ARM THREAD DEAD - RESTARTED")
+        armThread = threading.Thread(target=armThreadFunction, args=[])
+        armThread.start()
+        logEvent(CS_M, LogEvents.THREAD_STARTED, CS_A, f"ARM THREAD RESTARTED")
+
+    # write everything in log queue to log file
+    with open(logFileName, "at") as logFile:
+        while LOG_QUEUE.qsize() > 0:
+            l = LOG_QUEUE.get()
+            logFile.write(l)
+        logFile.flush()

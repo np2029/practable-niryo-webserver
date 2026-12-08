@@ -1,0 +1,41 @@
+This document defines the layout and formating of generated log files.
+
+SYNTAX
+lines starting with '#' are intended to be read only by humans and can be ignored when parsing
+
+OVERALL FILE FORMAT
+Log files are made of 3 main sections:
+- HEADER
+- BODY
+- FOOTER
+
+These sections are designated by the string !(section) where (section) is the section name
+
+The header contains information about the logfile and the program that generated it.
+More specifically, it contains:
+- start time
+...
+
+The body is the main section containing the events the program has logged.
+Entries follow the format of:
+(time)|(thread)|(event)|(event data)|(extra information)
+
+(time) follows ISO 8601 UTC format: YYYY-MM-DDTHH:MI:SSZ
+
+(thread) is the identifying callsign for the thread that caused the log entry
+
+(event) describes the action being logged
+
+(event data) is the data associated with the event, usually an incoming or outgoing packet
+or a command being executed
+
+(extra information) is plain text included for human readability
+
+The footer is currently unimplemented, but is intended to be written when the program shuts down and contain summaries and statistics of the session
+It should contain:
+time spent running
+start and end times
+time spent executing commands
+number of commands recieved
+number of commands executed
+number and type of exceptions

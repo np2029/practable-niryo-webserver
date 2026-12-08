@@ -1,0 +1,38 @@
+The collider import code ignores everything COMPLETELY outside of ANY JSON object
+so this text will be ignored. Yes, that means this isn't strictly valid JSON, but comments are useful.
+
+json.loads from the json library is being used to interperate, so all whitespace is ignored
+UNLESS it is in the actual name/value of a JSON key or attribute
+Use whatever formatting you want that follows this.
+
+Colliders are defined in JSON. See 'Collider.to_json()' to generate these programatically.
+
+parenting still works here, it will search the output array for colliders with a name equal to
+the parentLink value. This means that the order you define colliders in these files matters!
+
+you can use newlines to increase readability:
+{
+    "class":"AlignedCuboidCollider",
+    "origin":[0.4, 0, 0.15],
+    "x":0.1,"y":0.1,"z":0.1,
+    "name":"Testing Collider - Forward",
+    "parentLink":""
+}
+
+or just put it all on one line
+{"class":"AlignedCuboidCollider","origin":[0.4, 0, 0.15],"x":0.1,"y":0.1,"z":0.1,"name":"Testing Collider - Forward","parentLink":""}
+
+or do something stupid like this, if you feel like it
+{
+    "class":"AlignedCuboidCollider"
+,           "origin":
+
+[0.4, 0, 0.15],     "x":0.1,
+        "y":0.1,        "z":0.1     ,
+        "name":
+        "Testing Collider - Forward",
+                    "parentLink":
+                    
+""
+
+}

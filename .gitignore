@@ -1,0 +1,6 @@
+# bytecode for roboticManipulator.py
+__pycache__/
+
+# potential program output
+*.stl
+logs/*
