@@ -1184,6 +1184,24 @@ def armThreadFunction():
         # main exceptions 
 
         # NOTE
+        # Because the result of calling any NiryoRobot methods depends on the connection to the arm,
+        # what happens when something goes wrong can vary depending on a lot of factors.
+        #
+        # The most important factor, is wether you are using a Windows machine (likely for developement)
+        # or an actual Raspberry Pi.
+        # Non-Raspberry Pi Linux behaviour is untested and will likely depend on the exact distro and setup.
+        # You should test this yourself if you are working with Linux.
+        # Mac behaviour is completely untested.
+
+        # RASPBERRY PI BEHAVIOUR:
+        # if the connection drops at any time for any reason, the Pi will simply
+        # wait until it comes back, hanging in the meantime.
+
+        # This means no exception is ever raised. 
+        # The watcher thread will detect this behaviour and log it accordingly
+
+
+        # WINDOWS BEHAVIOUR:
         # my obersvations from the arm connection method:
         # the arm appears to allow at any given time:
         #   a single fully alive and served connection (MAIN)
