@@ -34,6 +34,16 @@ echo "ifconfig install not found: installing..."
 sudo apt-get install net-tools
 
 # create venv
+# navigate to correct directory
+cd ../
+python -m venv venv
 # pip install numpy
+./venv/bin/python -m pip install numpy
 # pip install pyniryo
+./venv/bin/python -m pip install pyniryo
 # pip install websockets
+./venv/bin/python -m pip install websockets
+
+# setup complete, run the project
+cd resources
+./run.sh
